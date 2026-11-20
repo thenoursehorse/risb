@@ -1430,6 +1430,8 @@ class ChargePredictor(ImpurityChargePredictor):
         max_solves: int = 4,
         match_last_solve: bool = True,
     ) -> None:
+        #: risb.impurity_solvers.FockitImpuritySolver : The impurity solver
+        #: whose solves the predictor uses.
         self.impurity_solver = impurity_solver
         self.max_solves = max_solves
         self.match_last_solve = match_last_solve

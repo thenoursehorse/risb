@@ -1987,14 +1987,14 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
                 f"Sectors with {inside} particles, delta from half filling, have "
                 f"states with beta (E - E0) <= eta. Increase delta."
             )
-            warnings.warn(msg, RuntimeWarning, stacklevel=4)
+            warnings.warn(msg, RuntimeWarning, stacklevel=5)
         if excluded > _EXCLUDED_WEIGHT_TOL:
             msg = (
                 f"The found states with beta (E - E0) > eta have a weight of "
                 f"{excluded:.1e}, which changes the density matrices by up to "
                 f"twice as much. Increase eta."
             )
-            warnings.warn(msg, RuntimeWarning, stacklevel=4)
+            warnings.warn(msg, RuntimeWarning, stacklevel=5)
         tol = self.settings.discarded_weight_tol
         if discarded > tol:
             msg = (
@@ -2065,6 +2065,8 @@ class ChargePredictor(ImpurityChargePredictor):
         max_solves: int = 4,
         match_last_solve: bool = True,
     ) -> None:
+        #: risb.impurity_solvers.Block2ImpuritySolver : The impurity solver
+        #: whose solves the predictor uses.
         self.impurity_solver = impurity_solver
         self.max_solves = max_solves
         self.match_last_solve = match_last_solve
@@ -2073,7 +2075,8 @@ class ChargePredictor(ImpurityChargePredictor):
         #: and charge response of each kept solve.
         self.tags: list[str] = []
 
-        #: tuple : Sector of the kept states, as :attr:`Block2ImpuritySolver.sector`.
+        #: tuple : Sector of the kept states, as
+        #: :attr:`~risb.impurity_solvers.Block2ImpuritySolver.sector`.
         self.sector: tuple[tuple[str, float], ...] | None = None
 
         #: numpy.ndarray : Inner products of the states of :attr:`tags`.
@@ -2219,8 +2222,8 @@ def charge_susceptibility(impurity_solver: Block2ImpuritySolver) -> float:
 
     in the sector of the ground state :math:`|0\rangle`, with
     :math:`Q = 1 - |0\rangle\langle 0|`, from the charge response of
-    :meth:`Block2ImpuritySolver.charge_response`. The ground state must not be
-    degenerate.
+    :meth:`~risb.impurity_solvers.Block2ImpuritySolver.charge_response`. The
+    ground state must not be degenerate.
 
     Parameters
     ----------
