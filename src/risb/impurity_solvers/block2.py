@@ -64,6 +64,15 @@ _SU2_TOL = 1e-6
 # without a warning. It changes the density matrices by up to twice as much
 _EXCLUDED_WEIGHT_TOL = 1e-4
 
+# Largest discarded weight without a warning, as a fraction of n (1 - n) of
+# the bath orbital coupled to the physical orbitals with occupation n closest
+# to 0 or 1
+_DISCARDED_FRACTION = 1e-2
+
+# Bath orbitals coupled to the physical orbitals more weakly than this, relative
+# to the most strongly coupled one, are left out of that warning
+_WARNING_COUPLING_TOL = 1e-3
+
 # Davidson threshold of the first sweep of DMRG after the symmetry-mixing sweeps
 # and of the refinement of each state. block2's own, a tenth of the noise, can
 # fail in BLAS in state-averaged DMRG of a small impurity
@@ -122,6 +131,9 @@ class Block2Settings:
         Smallest eigenvalue of the reduced density matrix of a bond that is
         kept, so that a bond keeps fewer than ``bond_dim`` states where they
         suffice. Default is ``1e-10``.
+    discarded_weight_tol : float, optional
+        Largest weight DMRG may discard in a solve before the solver warns.
+        Default is ``1e-8``.
     mix_schedule : tuple of tuple, optional
         The symmetry-mixing sweeps that start each solve, as ``(strength,
         sweeps, noise)`` of each stage: random hoppings of ``strength`` times
@@ -174,6 +186,7 @@ class Block2Settings:
     """
 
     cutoff: float = 1e-10
+    discarded_weight_tol: float = 1e-8
     mix_schedule: tuple[tuple[float, int, float], ...] = (
         (0.1, 6, 1e-5),
         (0.01, 6, 1e-5),
@@ -232,6 +245,9 @@ class _Block2Base:
 
         #: int : Largest bond dimension of the matrix product states.
         self.bond_dim = bond_dim
+
+        # Warnings already given, each only once per solver
+        self._warned: set[str] = set()
 
         sizes = dict(gf_struct)
         bath_sizes = {bl: (bath_size or {}).get(bl, n) for bl, n in gf_struct}
@@ -390,6 +406,12 @@ class _Block2Base:
             self.diagnostics.emit(
                 event, rank=self.comm.rank, size=self.comm.size, **fields
             )
+
+    def _warn_once(self, kind: str, msg: str, stacklevel: int) -> None:
+        # stacklevel counts from the caller of this method
+        if kind not in self._warned:
+            self._warned.add(kind)
+            warnings.warn(msg, RuntimeWarning, stacklevel=stacklevel + 1)
 
     def _check_h_imp(self) -> None:
         h1, V = self._h1, self._V
@@ -1087,6 +1109,14 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
         Sets the density matrices :attr:`rho_f`, :attr:`rho_cf`, and
         :attr:`rho_c` of every block.
 
+        Warns
+        -----
+        RuntimeWarning
+            The first time DMRG discards a weight above
+            ``settings.discarded_weight_tol``, and the first time it discards
+            more than 1 % of ``n (1 - n)`` of a bath orbital coupled to the
+            physical orbitals, with ``n`` the occupation of that orbital.
+
         Raises
         ------
         ValueError
@@ -1188,6 +1218,25 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
                 discarded_weight=self.discarded_weight,
                 variance=self.variance,
             )
+            tol = self.settings.discarded_weight_tol
+            if self.discarded_weight > tol:
+                msg = (
+                    f"DMRG discarded a weight of {self.discarded_weight:.0e}, "
+                    f"above discarded_weight_tol = {tol:.0e}."
+                )
+                self._warn_once("discarded_weight", msg, stacklevel=3)
+            smallest = self._smallest_coupled_weight(G)
+            if (
+                smallest is not None
+                and self.discarded_weight > _DISCARDED_FRACTION * smallest[0]
+            ):
+                msg = (
+                    f"DMRG discarded a weight of {self.discarded_weight:.0e}, "
+                    f"more than {100 * _DISCARDED_FRACTION:g} % of n(1 - n) = "
+                    f"{smallest[0]:.0e} of a coupled bath orbital of block "
+                    f"{smallest[1]!r}."
+                )
+                self._warn_once("full_empty", msg, stacklevel=3)
 
     def _nearly_full_or_empty(self, G: NDArray[np.float64], bl: str) -> bool:
         # Whether a bath orbital of block bl has n (1 - n) below
@@ -1195,6 +1244,25 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
         fs = [self._index[_bath(bl), a] for a in range(self._bath_sizes[bl])]
         s = np.linalg.eigvalsh(G[np.ix_(fs, fs)])
         return bool(np.min(s * (1 - s)) < self.full_empty_tol)
+
+    def _smallest_coupled_weight(
+        self, G: NDArray[np.float64]
+    ) -> tuple[float, str] | None:
+        # The smallest n (1 - n) of the bath orbitals coupled to the physical
+        # orbitals, and its block. The bath orbitals are the eigenvectors of
+        # <f^dag f>, with occupations n, and the coupling of each is its row
+        # of D
+        smallest = None
+        for bl, n in self.gf_struct:
+            fs = [self._index[_bath(bl), a] for a in range(self._bath_sizes[bl])]
+            cs = [self._index[bl, i] for i in range(n)]
+            s, V = np.linalg.eigh(G[np.ix_(fs, fs)])
+            coupling = np.linalg.norm(V.T @ self._h1[np.ix_(fs, cs)], axis=1)
+            coupled = coupling > _WARNING_COUPLING_TOL * np.max(coupling, initial=0)
+            for weight in (s * (1 - s))[coupled]:
+                if smallest is None or weight < smallest[0]:
+                    smallest = (float(weight), bl)
+        return smallest
 
     @diagnostic_stage
     def _energy_matrices(
@@ -1527,7 +1595,9 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
             With ``"lowest"``, if the sectors ``delta`` particles from half
             filling have states with ``beta * (E - E0) <= eta``, and with
             ``"lowest"`` or ``"lowest-scan"``, if the states found with ``beta
-            * (E - E0) > eta`` have a weight above ``1e-4``.
+            * (E - E0) > eta`` have a weight above ``1e-4``, and the first
+            time DMRG discards a weight above ``settings.discarded_weight_tol``
+            in a sector of the thermal average.
 
         Raises
         ------
@@ -1925,6 +1995,13 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
                 f"twice as much. Increase eta."
             )
             warnings.warn(msg, RuntimeWarning, stacklevel=4)
+        tol = self.settings.discarded_weight_tol
+        if discarded > tol:
+            msg = (
+                f"DMRG discarded a weight of {discarded:.0e}, "
+                f"above discarded_weight_tol = {tol:.0e}."
+            )
+            self._warn_once("discarded_weight", msg, stacklevel=5)
 
     def _spin_sectors(self, top: int) -> list[_Sector]:
         # The spin sectors of a particle number with top unpaired electrons at
