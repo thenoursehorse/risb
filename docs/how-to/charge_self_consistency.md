@@ -85,14 +85,12 @@ then the lattice solver
 ```python
 from risb import LatticeSolver, helpers
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 
 impurity_solvers = [
     FockitImpuritySolver(h_int[i], gf_struct[i]) for i in range(len(gf_struct))
 ]
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(weights=weights), beta=..., n_target=n_target
-)
+band_integrator = BandKIntegrator(weights, beta=...)
 
 S = LatticeSolver(
     h0_k=h0_k,
@@ -103,6 +101,7 @@ S = LatticeSolver(
     gf_struct_mapping=gf_struct_mapping,
     double_counting=double_counting,
     check_projectors=True,
+    n_target=n_target,
 )
 result = S.solve(tol=..., maxiter=..., self_consistency_tol=...)
 ```
@@ -122,8 +121,8 @@ calculation, see [finite temperature](lattice_solver.md#finite-temperature).
 
 :::{tip}
 For ghost {{RISB}}, set the same `bath_size` in the impurity and lattice
-solvers and include `S.n_ghost_electrons` in `band_integrator.n_target`. The DFT
-occupations and charge correction still refer to physical electrons. See
+solvers. `n_target` stays the number of physical electrons, as do the DFT
+occupations and charge correction. See
 [ghost quasiparticles](lattice_solver.md#ghost-quasiparticles).
 :::
 
@@ -162,7 +161,7 @@ the physical density matrix in the basis of `h0_k`
 density_k = helpers.get_density_matrix_k(
     R_full=S.R_full,
     density_qp_k=S.density_qp_k,
-    weights=S.band_integration_result.weights,
+    weights=weights,
     rho_c=S.rho_c,
     projectors=projectors,
     gf_struct_mapping=gf_struct_mapping,
@@ -226,7 +225,7 @@ exporting it:
 density_export_k = helpers.project_charge_neutral_density_matrix_k(
     density_k=density_k,
     n_target=n_target,
-    weights=S.band_integration_result.weights,
+    weights=weights,
 )
 delta_n = {bl: density_export_k[bl] - density_dft_k[bl] for bl in density_export_k}
 ```
@@ -270,12 +269,8 @@ double_counting_energy = ...  # Sum over clusters for your prescription
 
 total_energy = helpers.get_total_energy(
     dft_total_energy=...,
-    dft_band_energy=helpers.get_band_energy(
-        h0_k, density_dft_k, weights=S.band_integration_result.weights
-    ),
-    band_energy=helpers.get_band_energy(
-        h0_k, density_k, weights=S.band_integration_result.weights
-    ),
+    dft_band_energy=helpers.get_band_energy(h0_k, density_dft_k, weights=weights),
+    band_energy=helpers.get_band_energy(h0_k, density_k, weights=weights),
     interaction_energy=interaction_energy,
     double_counting_energy=double_counting_energy,
 )

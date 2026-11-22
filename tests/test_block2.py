@@ -24,7 +24,7 @@ from risb.impurity_solvers import FockitImpuritySolver, FockitThermalImpuritySol
 from risb.impurity_solvers.fockit import (
     charge_susceptibility as fockit_charge_susceptibility,
 )
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 
 pytest.importorskip("pyblock2")
 from risb.impurity_solvers import (
@@ -523,15 +523,14 @@ def test_two_orbital_kanamori_lattice_has_the_exact_quasiparticle_weight() -> No
             settings=EXACT,
         ),
     ):
-        band_integrator = BandKIntegrator(
-            WeightedKPointIntegrator(), beta=40, n_target=2
-        )
+        band_integrator = BandKIntegrator(beta=40)
         S = LatticeSolver(
             h0_k=h0_k,
             gf_struct=gf_struct,
             impurity_solvers=solver,
             band_integrator=band_integrator,
             symmetrizers=[symmetrize_blocks],
+            n_target=2,
         )
         assert S.solve(tol=1e-8).converged
         Z.append(np.linalg.eigvalsh(S.Z[0]["up"]))

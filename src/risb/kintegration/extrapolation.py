@@ -1,23 +1,20 @@
-"""Richardson extrapolation of k-space integrals."""
+"""Richardson extrapolation of band integrals in temperature."""
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
 import numpy as np
 from numpy.typing import NDArray
 
 from risb.diagnostics.output import DiagnosticObserver, stage
-from risb.types import BlockMatrix, BlockRealArray
+from risb.types import BlockRealArray
 
-from .integrators import (
-    BandKIntegrationResult,
-    BandKIntegrator,
-    BandObservables,
-    Hamiltonian,
-    IntegralValues,
-    KIntegralError,
-    KIntegrator,
-)
+from .integrators import BandKIntegrator, Bands
+
+type BandIntegrand = Callable[
+    [BlockRealArray, BlockRealArray], Mapping[Hashable, NDArray[np.inexact]]
+]
 
 
 @dataclass
@@ -35,53 +32,130 @@ class ExtrapolationResult:
     absolute_error: NDArray[np.float64]
 
 
-class TemperatureExtrapolatedBandKIntegrator:
-    """Extrapolate k-integrals from finite smearing to the target temperature.
+@dataclass(frozen=True)
+class KIntegralError:
+    """Frobenius norm and largest absolute entry of a k-integral error estimate."""
+
+    norm: float
+    max_abs: float
+
+
+@dataclass
+class ExtrapolatedBandIntegrals:
+    """
+    Band integrals extrapolated in temperature to a target beta.
+
+    Attributes
+    ----------
+    values : dict
+        The extrapolated integrals, with the keys of the integrand.
+    occupations : risb.types.BlockRealArray
+        The band occupations, combined with the same coefficients as the
+        integrals. They keep fractional occupations at degenerate levels,
+        which the extrapolated chemical potential alone does not give.
+    n_electrons : float
+        The extrapolated number of electrons per cell.
+    mu_reference, mu_correction : float
+        The extrapolated chemical potential is their sum, kept apart so that
+        a small correction is not rounded away.
+    converged : bool
+        Whether a colder sample confirmed the estimated accuracy.
+    error : float
+        Euclidean norm of the error estimate of the integrals and the
+        electron count together.
+    mu_error : float
+        Error estimate of the chemical potential. It does not set
+        `converged`.
+    errors : dict of KIntegralError
+        Norm and largest entry of the error estimate of each integral.
+    betas : tuple of float
+        The inverse temperatures that were sampled.
+
+    """
+
+    values: dict[Hashable, NDArray[np.inexact]]
+    occupations: BlockRealArray
+    n_electrons: float
+    mu_reference: float
+    mu_correction: float
+    converged: bool
+    error: float
+    mu_error: float
+    errors: dict[Hashable, KIntegralError]
+    betas: tuple[float, ...]
+
+    @property
+    def mu(self) -> float:
+        """The extrapolated chemical potential, ``mu_reference + mu_correction``."""
+        return self.mu_reference + self.mu_correction
+
+
+def extrapolate_band_integrals(
+    integrator: BandKIntegrator,
+    bands: Bands,
+    integrand: BandIntegrand,
+    *,
+    betas: Sequence[float] | NDArray[np.float64],
+    atol: float,
+    rtol: float,
+    beta: float = np.inf,
+    mu: float | None = None,
+    n_target: float | None = None,
+    diagnostics: DiagnosticObserver | None = None,
+) -> ExtrapolatedBandIntegrals:
+    """
+    Extrapolate band integrals from finite smearing to the target temperature.
 
     Parameters
     ----------
-    band_integrator : BandKIntegrator
-        Calculates the band integrals at each supplied beta.
+    integrator : BandKIntegrator
+        Smearing and k-point weights of the bands.
+    bands : Bands
+        Eigenstates on the mesh, from :meth:`BandKIntegrator.diagonalize`.
+    integrand : callable
+        ``integrand(occupations, hole_occupations)`` returns the named
+        integrals at one beta, e.g., sums from :meth:`BandKIntegrator.integrate`.
     betas : sequence of float
         Positive, finite, increasing inverse temperatures, all below the
         target beta. The spacing need not be uniform.
     atol, rtol : float
         Absolute and relative tolerances on the Euclidean norm of all
-        integrated matrix entries and electron count. These entries are not
+        integrated entries and electron count. These entries are not
         rescaled. Mu is extrapolated separately and does not set convergence.
+    beta : float, optional
+        Target inverse temperature. Default is infinity, T=0.
+    mu : float, optional
+        Fixed chemical potential at every beta.
+    n_target : float, optional
+        Number of electrons per cell; mu is solved for at every beta.
     diagnostics : risb.diagnostics.DiagnosticObserver, optional
         Reporter such as KIntegrationDiagnostics. Debug output includes each
         beta, error estimate and stopping tolerance.
 
+    Returns
+    -------
+    ExtrapolatedBandIntegrals
+
     Notes
     -----
-    At each beta, the Hamiltonian is unchanged and mu is solved again if
-    filling is fixed. beta is in inverse Hamiltonian-energy units; beta=infinity
-    requests T=0.
-
     For a regular metal the Sommerfeld expansion has even powers of 1/beta,
     but partially occupied flat bands can introduce linear terms in both mu
-    and the matrices. This class fits the latest three samples as a quadratic
-    in 1/beta using richardson_extrapolate. A candidate must meet tolerance
-    and agree with another extrapolation after a further cooling step.
-    At least four samples are therefore needed for convergence.
-    The error estimate includes the change between these extrapolations.
-    Results include the Frobenius norm and largest absolute entry of this
-    error for each matrix; diagnostics report both.
-    It does not check the density matrix at each individual k-point: errors
-    at different points can cancel in a sum. Too few k-points or a singular
-    density of states can also make this estimate unreliable.
+    and the integrals. The latest three samples are fitted as a quadratic in
+    1/beta using richardson_extrapolate. A candidate must meet tolerance and
+    agree with another extrapolation after a further cooling step, so at
+    least four samples are needed for convergence. The error estimate
+    includes the change between these extrapolations. It does not check the
+    density matrix at each individual k-point: errors at different points
+    can cancel in a sum. Too few k-points or a singular density of states
+    can also make this estimate unreliable.
 
-    Mu uses the same temperature dependence but is fitted separately.
-    Its estimated error is returned as mu_extrapolation_error and does not
-    control integral convergence. The fit keeps the reference and correction
-    separate so that small changes in mu are not rounded away.
+    Mu uses the same temperature dependence but is fitted separately. The
+    fit keeps the reference and correction separate so that small changes in
+    mu are not rounded away.
 
-    The returned density matrices use the same extrapolation coefficients
-    as the k-integrals. They retain fractional occupations at degenerate
-    levels; the extrapolated mu alone does not determine those occupations.
-    The wrapped BandKIntegrator controls how mu is found at each beta,
-    including its use_midgap setting.
+    Sampling stops after a colder sample confirms the estimated accuracy. If
+    the sequence ends before confirmation, converged is False even when the
+    last candidate meets tolerance.
 
     References
     ----------
@@ -91,310 +165,228 @@ class TemperatureExtrapolatedBandKIntegrator:
     Here the fit uses 1/beta rather than 1/beta**2 to allow linear terms.
 
     """
-
-    def __init__(
-        self,
-        band_integrator: BandKIntegrator,
-        *,
-        betas: Sequence[float] | NDArray[np.float64],
-        atol: float,
-        rtol: float,
-        diagnostics: DiagnosticObserver | None = None,
-    ) -> None:
-        self.diagnostics = diagnostics
-        self.band_integrator = band_integrator
-        self.kpoint_integrator: KIntegrator = band_integrator.kpoint_integrator
-        self.betas = tuple(float(beta) for beta in betas)
-        if not self.betas or any(not np.isfinite(b) or b <= 0 for b in self.betas):
+    with stage(diagnostics, "kextrapolation"):
+        sample_betas = tuple(float(b) for b in betas)
+        if not sample_betas or any(not np.isfinite(b) or b <= 0 for b in sample_betas):
             msg = "betas must be positive and finite."
             raise ValueError(msg)
-        if any(a >= b for a, b in zip(self.betas, self.betas[1:], strict=False)):
+        if any(a >= b for a, b in pairwise(sample_betas)):
             msg = "betas must be strictly increasing."
             raise ValueError(msg)
         if atol < 0 or rtol < 0 or not np.isfinite(atol + rtol):
             msg = "Extrapolation tolerances must be finite and nonnegative."
             raise ValueError(msg)
-        self.atol, self.rtol = atol, rtol
-        self.mu: float | None = None
-
-    def integrate(
-        self,
-        hamiltonian: Hamiltonian,
-        *,
-        observables: BandObservables | None = None,
-        beta: float | None = None,
-        mu: float | None = None,
-        n_target: float | None = None,
-    ) -> BandKIntegrationResult:
-        """Extrapolate k-integrals to beta, using the supplied finite-beta sequence.
-
-        Sampling stops after a colder sample confirms the estimated accuracy.
-        If the sequence ends before confirmation, converged is False even
-        when the last candidate meets tolerance.
-        """
-        with stage(self.diagnostics, "kextrapolation"):
-            beta = np.inf if beta is None else beta
-            if np.isnan(beta) or beta <= self.betas[-1]:
-                msg = "The target beta must exceed every sample beta."
-                raise ValueError(msg)
-            samples: list[BandKIntegrationResult] = []
-            arrays: list[NDArray[np.inexact]] = []
-            extrapolated: ExtrapolationResult
-            converged = False
-            target_mu: float
-            mu_reference: float
-            mu_correction: float
-            mu_extrapolation_error: float
-            previous_mu: tuple[float, float] | None = None
-            previous: ExtrapolationResult | None = None
-            previous_meets_tolerance = False
-            previous_quadrature_error = 0.0
-            temperature_extrapolation_errors: dict[Hashable, KIntegralError] = {}
-            for sample_beta in self.betas:
-                sample = self.band_integrator.integrate(
-                    hamiltonian,
-                    observables=observables,
-                    beta=sample_beta,
-                    mu=mu,
-                    n_target=n_target,
+        if np.isnan(beta) or beta <= sample_betas[-1]:
+            msg = "The target beta must exceed every sample beta."
+            raise ValueError(msg)
+        if (mu is None) == (n_target is None):
+            msg = "Supply mu or n_target."
+            raise ValueError(msg)
+        samples_values: list[dict[Hashable, NDArray[np.inexact]]] = []
+        samples_occupations: list[BlockRealArray] = []
+        samples_n_electrons: list[float] = []
+        samples_mu: list[tuple[float, float]] = []
+        arrays: list[NDArray[np.inexact]] = []
+        extrapolated: ExtrapolationResult
+        converged = False
+        mu_reference: float
+        mu_correction: float
+        mu_error: float
+        previous_mu: tuple[float, float] | None = None
+        previous: ExtrapolationResult | None = None
+        previous_meets_tolerance = False
+        errors: dict[Hashable, KIntegralError] = {}
+        for sample_beta in sample_betas:
+            if n_target is None:
+                assert mu is not None
+                sample_mu, sample_dmu = mu, 0.0
+            else:
+                sample_mu, sample_dmu = integrator.find_mu(
+                    bands, n_target, beta=sample_beta
                 )
-                if sample.weights is not None:
-                    sample = replace(
-                        sample,
-                        density_k=None,
-                        eigenvalues=samples[0].eigenvalues
-                        if samples
-                        else sample.eigenvalues,
-                        eigenvectors=samples[0].eigenvectors
-                        if samples
-                        else sample.eigenvectors,
-                    )
-                samples.append(sample)
-                arrays.append(
-                    np.concatenate(
-                        [
-                            *(value.ravel() for value in sample.values.values()),
-                            np.asarray([sample.n_electrons]),
-                        ]
-                    )
-                )
-                window_size = min(3, len(samples))
-                temperatures = [1 / s.beta for s in samples[-window_size:]]
-                candidate = richardson_extrapolate(
-                    temperatures, arrays[-window_size:], target=1 / beta
-                )
-                mu_reference = sample.mu
-                mu_candidate = richardson_extrapolate(
-                    temperatures,
+            occupations = integrator.occupations(
+                bands, sample_mu, sample_dmu, beta=sample_beta
+            )
+            holes = integrator.hole_occupations(
+                bands, sample_mu, sample_dmu, beta=sample_beta
+            )
+            values = dict(integrand(occupations, holes))
+            n_electrons = integrator.electron_count(
+                bands, sample_mu, sample_dmu, beta=sample_beta
+            )
+            samples_values.append(values)
+            samples_occupations.append(occupations)
+            samples_n_electrons.append(n_electrons)
+            samples_mu.append((sample_mu, sample_dmu))
+            arrays.append(
+                np.concatenate(
                     [
-                        np.asarray(
-                            s.mu - mu_reference
-                            if s.mu_reference is None
-                            else (s.mu_reference - mu_reference) + s.mu_correction
-                        )
-                        for s in samples[-window_size:]
-                    ],
-                    target=1 / beta,
-                )
-                mu_correction = float(mu_candidate.value)
-                target_mu = mu_reference + mu_correction
-                mu_extrapolation_error = (
-                    np.inf
-                    if previous_mu is None
-                    else max(
-                        mu_candidate.error_norm,
-                        abs(
-                            (mu_reference - previous_mu[0])
-                            + (mu_correction - previous_mu[1])
-                        ),
-                    )
-                )
-                previous_mu = mu_reference, mu_correction
-                candidate = replace(
-                    candidate,
-                    coefficients=np.pad(
-                        candidate.coefficients, (len(samples) - window_size, 0)
-                    ),
-                )
-                quadrature_error = sum(
-                    abs(c) * s.quadrature_error
-                    for c, s in zip(candidate.coefficients, samples, strict=True)
-                    if s.quadrature_error is not None
-                )
-                tolerance = max(
-                    self.atol, self.rtol * float(np.linalg.norm(candidate.value))
-                )
-                candidate_meets_tolerance = (
-                    sample.converged
-                    and len(samples) >= 3
-                    and candidate.error_norm + quadrature_error <= tolerance
-                )
-                checked_error = (
-                    np.full_like(candidate.absolute_error, np.inf)
-                    if previous is None
-                    else np.maximum(
-                        candidate.absolute_error,
-                        np.abs(candidate.value - previous.value),
-                    )
-                )
-                extrapolated = replace(
-                    candidate,
-                    absolute_error=checked_error,
-                    error_norm=float(np.linalg.norm(checked_error)),
-                )
-                confirmation_quadrature_error = (
-                    quadrature_error + previous_quadrature_error
-                )
-                meets_tolerance = (
-                    candidate_meets_tolerance
-                    and previous_meets_tolerance
-                    and extrapolated.error_norm + confirmation_quadrature_error
-                    <= tolerance
-                )
-                previous = candidate
-                previous_meets_tolerance = candidate_meets_tolerance
-                previous_quadrature_error = quadrature_error
-                temperature_extrapolation_errors = {}
-                offset = 0
-                for key, value in sample.values.items():
-                    entry_errors = extrapolated.absolute_error[
-                        offset : offset + value.size
+                        *(np.ravel(value) for value in values.values()),
+                        np.asarray([n_electrons]),
                     ]
-                    temperature_extrapolation_errors[key] = KIntegralError(
-                        norm=float(np.linalg.norm(entry_errors)),
-                        max_abs=float(np.max(entry_errors)),
-                    )
-                    offset += value.size
-                if self.diagnostics is not None:
-                    for key, error in temperature_extrapolation_errors.items():
-                        self.diagnostics.emit(
-                            "kextrapolation.matrix_sample",
-                            observable=key,
-                            beta=sample_beta,
-                            error_norm=error.norm,
-                            error_max_abs=error.max_abs,
-                        )
-                    self.diagnostics.emit(
-                        "kextrapolation.sample",
-                        beta=sample_beta,
-                        smearing_width=1 / sample_beta,
-                        target_beta=beta,
-                        mu=sample.mu,
-                        extrapolated_mu=target_mu,
-                        extrapolated_mu_reference=mu_reference,
-                        extrapolated_mu_correction=mu_correction,
-                        n_electrons=sample.n_electrons,
-                        temperature_extrapolation_error=extrapolated.error_norm,
-                        electron_count_error=float(extrapolated.absolute_error[-1]),
-                        mu_extrapolation_error=mu_extrapolation_error,
-                        quadrature_error=(
-                            None
-                            if any(s.quadrature_error is None for s in samples)
-                            else quadrature_error
-                        ),
-                        tolerance=tolerance,
-                        candidate_error=candidate.error_norm,
-                        candidate_meets_tolerance=candidate_meets_tolerance,
-                        confirmed=meets_tolerance,
-                        confirmation_quadrature_error=(
-                            None
-                            if any(s.quadrature_error is None for s in samples)
-                            else confirmation_quadrature_error
-                        ),
-                        kpoint_converged=sample.converged,
-                    )
-                if not sample.converged:
-                    break
-                if meets_tolerance:
-                    converged = True
-                    break
-            coefficients = extrapolated.coefficients
-            values: IntegralValues = {
-                key: sum(
-                    (
-                        c * sample.values[key]
-                        for c, sample in zip(coefficients, samples, strict=True)
+                )
+            )
+            window_size = min(3, len(arrays))
+            temperatures = [
+                1 / b for b in sample_betas[len(arrays) - window_size : len(arrays)]
+            ]
+            candidate = richardson_extrapolate(
+                temperatures, arrays[-window_size:], target=1 / beta
+            )
+            mu_reference = sample_mu + sample_dmu
+            mu_candidate = richardson_extrapolate(
+                temperatures,
+                [
+                    np.asarray((reference - mu_reference) + correction)
+                    for reference, correction in samples_mu[-window_size:]
+                ],
+                target=1 / beta,
+            )
+            mu_correction = float(mu_candidate.value)
+            mu_error = (
+                np.inf
+                if previous_mu is None
+                else max(
+                    mu_candidate.error_norm,
+                    abs(
+                        (mu_reference - previous_mu[0])
+                        + (mu_correction - previous_mu[1])
                     ),
-                    np.zeros_like(samples[0].values[key]),
-                )
-                for key in samples[0].values
-            }
-            quadrature_errors = [sample.quadrature_error for sample in samples]
-            quadrature_error = (
-                None
-                if any(e is None for e in quadrature_errors)
-                else sum(
-                    abs(c) * e
-                    for c, e in zip(coefficients, quadrature_errors, strict=True)
-                    if e is not None
                 )
             )
-            density_k: BlockMatrix | None = None
-            occupations: BlockRealArray = {}
-            if all(s.weights is not None for s in samples):
-                occupations = {
-                    block: sum(
-                        (
-                            c * s.occupations[block]
-                            for c, s in zip(coefficients, samples, strict=True)
-                        ),
-                        np.zeros_like(samples[0].occupations[block]),
-                    )
-                    for block in samples[0].occupations
-                }
-                density_k = {
-                    block: (v * occupations[block][:, None, :])
-                    @ v.conj().swapaxes(-1, -2)
-                    for block, v in samples[0].eigenvectors.items()
-                }
-            self.mu = target_mu
-            result = replace(
-                samples[-1],
-                values=values,
-                beta=beta,
-                mu=self.mu,
-                mu_reference=mu_reference,
-                mu_correction=mu_correction,
-                n_electrons=float(
-                    sum(
-                        c * s.n_electrons
-                        for c, s in zip(coefficients, samples, strict=True)
-                    )
+            previous_mu = mu_reference, mu_correction
+            candidate = replace(
+                candidate,
+                coefficients=np.pad(
+                    candidate.coefficients, (len(arrays) - window_size, 0)
                 ),
-                converged=converged and all(s.converged for s in samples),
-                temperature_extrapolation_error=extrapolated.error_norm,
-                mu_extrapolation_error=mu_extrapolation_error,
-                temperature_extrapolation_errors=temperature_extrapolation_errors,
-                quadrature_error=quadrature_error,
-                betas=tuple(s.beta for s in samples),
-                density_k=density_k,
-                occupations=occupations,
             )
-
-            if self.diagnostics is not None:
-                for key, error in temperature_extrapolation_errors.items():
-                    self.diagnostics.emit(
-                        "kextrapolation.matrix_error",
+            tolerance = max(atol, rtol * float(np.linalg.norm(candidate.value)))
+            candidate_meets_tolerance = (
+                len(arrays) >= 3 and candidate.error_norm <= tolerance
+            )
+            checked_error = (
+                np.full_like(candidate.absolute_error, np.inf)
+                if previous is None
+                else np.maximum(
+                    candidate.absolute_error,
+                    np.abs(candidate.value - previous.value),
+                )
+            )
+            extrapolated = replace(
+                candidate,
+                absolute_error=checked_error,
+                error_norm=float(np.linalg.norm(checked_error)),
+            )
+            meets_tolerance = (
+                candidate_meets_tolerance
+                and previous_meets_tolerance
+                and extrapolated.error_norm <= tolerance
+            )
+            previous = candidate
+            previous_meets_tolerance = candidate_meets_tolerance
+            errors = {}
+            offset = 0
+            for key, value in values.items():
+                entry_errors = extrapolated.absolute_error[
+                    offset : offset + np.size(value)
+                ]
+                errors[key] = KIntegralError(
+                    norm=float(np.linalg.norm(entry_errors)),
+                    max_abs=float(np.max(entry_errors)),
+                )
+                offset += np.size(value)
+            if diagnostics is not None:
+                for key, error in errors.items():
+                    diagnostics.emit(
+                        "kextrapolation.matrix_sample",
                         observable=key,
-                        beta=result.beta,
+                        beta=sample_beta,
                         error_norm=error.norm,
                         error_max_abs=error.max_abs,
                     )
-                self.diagnostics.emit(
-                    "kextrapolation.result",
-                    beta=result.beta,
-                    betas=result.betas,
-                    mu=result.mu,
-                    mu_reference=result.mu_reference,
-                    mu_correction=result.mu_correction,
-                    n_electrons=result.n_electrons,
-                    temperature_extrapolation_error=result.temperature_extrapolation_error,
+                diagnostics.emit(
+                    "kextrapolation.sample",
+                    beta=sample_beta,
+                    smearing_width=1 / sample_beta,
+                    target_beta=beta,
+                    mu=sample_mu + sample_dmu,
+                    extrapolated_mu=mu_reference + mu_correction,
+                    extrapolated_mu_reference=mu_reference,
+                    extrapolated_mu_correction=mu_correction,
+                    n_electrons=n_electrons,
+                    temperature_extrapolation_error=extrapolated.error_norm,
                     electron_count_error=float(extrapolated.absolute_error[-1]),
-                    mu_extrapolation_error=mu_extrapolation_error,
-                    quadrature_error=result.quadrature_error,
-                    converged=result.converged,
+                    mu_extrapolation_error=mu_error,
+                    tolerance=tolerance,
+                    candidate_error=candidate.error_norm,
+                    candidate_meets_tolerance=candidate_meets_tolerance,
+                    confirmed=meets_tolerance,
                 )
-            return result
+            if meets_tolerance:
+                converged = True
+                break
+        coefficients = extrapolated.coefficients
+        result = ExtrapolatedBandIntegrals(
+            values={
+                key: sum(
+                    (
+                        c * values[key]
+                        for c, values in zip(coefficients, samples_values, strict=True)
+                    ),
+                    np.zeros_like(samples_values[0][key]),
+                )
+                for key in samples_values[0]
+            },
+            occupations={
+                block: sum(
+                    (
+                        c * occupations[block]
+                        for c, occupations in zip(
+                            coefficients, samples_occupations, strict=True
+                        )
+                    ),
+                    np.zeros_like(samples_occupations[0][block]),
+                )
+                for block in samples_occupations[0]
+            },
+            n_electrons=float(
+                sum(
+                    c * n
+                    for c, n in zip(coefficients, samples_n_electrons, strict=True)
+                )
+            ),
+            mu_reference=mu_reference,
+            mu_correction=mu_correction,
+            converged=converged,
+            error=extrapolated.error_norm,
+            mu_error=mu_error,
+            errors=errors,
+            betas=sample_betas[: len(arrays)],
+        )
+        if diagnostics is not None:
+            for key, error in errors.items():
+                diagnostics.emit(
+                    "kextrapolation.matrix_error",
+                    observable=key,
+                    beta=beta,
+                    error_norm=error.norm,
+                    error_max_abs=error.max_abs,
+                )
+            diagnostics.emit(
+                "kextrapolation.result",
+                beta=beta,
+                betas=result.betas,
+                mu=result.mu,
+                mu_reference=result.mu_reference,
+                mu_correction=result.mu_correction,
+                n_electrons=result.n_electrons,
+                temperature_extrapolation_error=result.error,
+                electron_count_error=float(extrapolated.absolute_error[-1]),
+                mu_extrapolation_error=mu_error,
+                converged=result.converged,
+            )
+        return result
 
 
 def richardson_extrapolate(

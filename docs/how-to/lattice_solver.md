@@ -28,11 +28,9 @@ the solver.
 Choose a band integrator:
 
 ```python
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=beta, n_target=n_target
-)
+band_integrator = BandKIntegrator(beta=beta)
 ```
 
 Next define the local block matrix structure of the correlated subspace
@@ -73,9 +71,13 @@ S = LatticeSolver(
     gf_struct=gf_struct,
     impurity_solvers=impurity_solver,
     band_integrator=band_integrator,
+    n_target=n_target,
 )
 S.solve(tol=...)
 ```
+
+`n_target` is the number of electrons per unit cell. Pass `mu` instead to fill
+the quasiparticle bands up to a fixed chemical potential.
 
 By default `tol` is on how much $\mathcal{R}$ and $\lambda$ change in one
 iteration, which can stop changing before the {{RISB}} self-consistency
@@ -183,16 +185,8 @@ S = LatticeSolver(...
 
 The impurity problem is half filled, so the ghosts have filling $(B - 1) / 2$
 per orbital. The filling of the quasiparticle bands is then
-`S.n_ghost_electrons` more than the physical filling.
-Set the band integrator's `n_target` to include them:
-
-```python
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=..., n_target=n_target
-)
-S = LatticeSolver(..., band_integrator=band_integrator, bath_size=...)
-band_integrator.n_target = n_target + S.n_ghost_electrons
-```
+`S.n_ghost_electrons` more than the physical filling `n_target`.
+`LatticeSolver` adds them itself.
 
 Half filling needs an even number of ghosts in a cluster, and for a paramagnet
 an even number for each spin. Otherwise the impurity problem has an odd number
@@ -227,9 +221,9 @@ quasiparticle weight and the self-energy of block `bl` of cluster `i` are
 ```python
 from risb import helpers
 
-Z = helpers.get_z(S.R[i][bl], S.Lambda[i][bl], band_integrator.mu)
+Z = helpers.get_z(S.R[i][bl], S.Lambda[i][bl], S.qp_mu)
 Sigma = helpers.get_sigma_w(
-    omega, S.R[i][bl], S.Lambda[i][bl], band_integrator.mu, S.h0_loc_matrix[i][bl]
+    omega, S.R[i][bl], S.Lambda[i][bl], S.qp_mu, S.h0_loc_matrix[i][bl]
 )
 ```
 
@@ -401,7 +395,7 @@ S = PhysicalMuLatticeSolver(
     h0_k=h0_k,
     gf_struct=gf_struct,
     impurity_solvers=impurity_solver,
-    band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=beta),
+    band_integrator=BandKIntegrator(beta=beta),
     mu=mu,
     bath_size=[bath_size],
 )

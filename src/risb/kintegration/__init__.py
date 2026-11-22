@@ -1,26 +1,15 @@
-"""General k-space integration and temperature extrapolation."""
+"""Band integrals on a k-point mesh and temperature extrapolation."""
 
-from .autobz import AutoBZIntegrator
+from .autobz import AutoBZIntegrator, KIntegrand, KIntegrationResult, KPoints
 from .extrapolation import (
+    BandIntegrand,
+    ExtrapolatedBandIntegrals,
     ExtrapolationResult,
-    TemperatureExtrapolatedBandKIntegrator,
+    KIntegralError,
+    extrapolate_band_integrals,
     richardson_extrapolate,
 )
-from .integrators import (
-    BandKIntegration,
-    BandKIntegrationResult,
-    BandKIntegrator,
-    BandObservables,
-    Hamiltonian,
-    IntegralValues,
-    KIntegralError,
-    KIntegrand,
-    KIntegrationResult,
-    KIntegrator,
-    KPoints,
-    WeightedKPointIntegrator,
-    get_filling_edges,
-)
+from .integrators import BandKIntegrator, Bands, get_filling_edges
 from .smearing import (
     fermi_function,
     fermi_hole_function,
@@ -34,20 +23,16 @@ from .smearing import (
 
 __all__ = [
     "AutoBZIntegrator",
-    "BandKIntegration",
-    "BandKIntegrationResult",
+    "BandIntegrand",
     "BandKIntegrator",
-    "BandObservables",
+    "Bands",
+    "ExtrapolatedBandIntegrals",
     "ExtrapolationResult",
-    "Hamiltonian",
-    "IntegralValues",
     "KIntegralError",
     "KIntegrand",
     "KIntegrationResult",
-    "KIntegrator",
     "KPoints",
-    "TemperatureExtrapolatedBandKIntegrator",
-    "WeightedKPointIntegrator",
+    "extrapolate_band_integrals",
     "fermi_function",
     "fermi_hole_function",
     "gaussian_function",

@@ -8,7 +8,7 @@ from fockit.algebra import nc, zero
 
 from risb import LatticeSolver, helpers
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 # Set to logging.INFO to see each iteration of the solver
@@ -38,9 +38,7 @@ for o in range(n_orb):
 # Set up the k-space sums and band filling.
 beta = 40  # inverse temperature
 n_target = 2  # half-filling
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=beta, n_target=n_target
-)
+band_integrator = BandKIntegrator(beta=beta)
 
 # Set up the impurity solver
 impurity_solver = FockitImpuritySolver(h_int, gf_struct)
@@ -51,12 +49,13 @@ S = LatticeSolver(
     gf_struct=gf_struct,
     impurity_solvers=impurity_solver,
     band_integrator=band_integrator,
+    n_target=n_target,
 )
 
 # Solve
 result = S.solve(tol=1e-6)
-assert band_integrator.mu is not None
-mu = band_integrator.mu
+assert S.qp_mu is not None
+mu = S.qp_mu
 
 # R and Lambda in the blocks of the lattice. S.R_full and S.Lambda_full are
 # from the start of the last cycle, one step behind S.R and S.Lambda

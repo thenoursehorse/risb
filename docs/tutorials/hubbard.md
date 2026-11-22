@@ -212,7 +212,7 @@ def force_paramagnetic(A):
 Use `BandKIntegrator` with equally weighted k-points and Fermi smearing:
 
 ```python
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 
 # The smearing, in units of inverse temperature. It is an approximation
 # because LatticeSolver is at zero temperature (see ThermalLatticeSolver)
@@ -221,9 +221,7 @@ beta = 40
 # 1 electron on average per unit cell, half-filling
 n_target = 1  # half-filling
 
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=beta, n_target=n_target
-)
+band_integrator = BandKIntegrator(beta=beta)
 ```
 
 ## Setup the solvers and find a self-consistent solution
@@ -259,6 +257,7 @@ S = LatticeSolver(
     impurity_solvers=impurity_solver,
     band_integrator=band_integrator,
     symmetrizers=[force_paramagnetic],
+    n_target=n_target,
 )
 ```
 

@@ -2453,33 +2453,35 @@ def get_rho_qp(
 
 
 def get_outside_filling_k(
-    density_k: BlockMatrixLike, cluster_projector: BlockMatrixLike
+    eigenvectors: BlockMatrixLike,
+    occupations: Mapping[str, NDArray[np.float64]],
+    cluster_projector: BlockMatrixLike,
 ) -> NDArray[np.float64]:
     r"""
     Return the number of electrons on the orbitals in no cluster at each k-point.
 
     Parameters
     ----------
-    density_k : risb.types.BlockMatrixLike
-        Density matrix of the bands at each k-point, indexed as k, orb_i, orb_j.
+    eigenvectors : risb.types.BlockMatrixLike
+        Eigenvectors :math:`v_n(k)` of the bands at each k-point, indexed as
+        k, orbital, band.
+    occupations : mapping of str to numpy.ndarray
+        Occupations :math:`f_n(k)` of the bands, indexed as k, band.
     cluster_projector : risb.types.BlockMatrixLike
         Projector :math:`C` onto the quasiparticles of the clusters in each
-        block of ``density_k``, :math:`\sum_i P_i^\dagger P_i`. It can depend
-        on k.
+        block, :math:`\sum_i P_i^\dagger P_i`. It can depend on k.
 
     Returns
     -------
     numpy.ndarray
-        :math:`\sum_{\mathrm{blocks}} \mathrm{Tr}[(1 - C) \rho(k)]`, indexed
-        as k.
+        :math:`\sum_{\mathrm{blocks}} \sum_n f_n(k) (1 - v_n^\dagger(k) C v_n(k))`,
+        which is :math:`\mathrm{Tr}[(1 - C) \rho(k)]`, indexed as k.
 
     """
-    filling = np.zeros(next(iter(density_k.values())).shape[0])
-    for bl, rho in density_k.items():
-        outside = np.einsum("...aa->...", rho) - np.einsum(
-            "...ab,...ba->...", cluster_projector[bl], rho
-        )
-        filling = filling + outside.real
+    filling = np.zeros(next(iter(occupations.values())).shape[0])
+    for bl, V in eigenvectors.items():
+        in_clusters = np.sum(V.conj() * (cluster_projector[bl] @ V), axis=-2).real
+        filling = filling + np.sum(occupations[bl] * (1 - in_clusters), axis=-1)
     return filling
 
 

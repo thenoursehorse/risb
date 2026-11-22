@@ -20,7 +20,7 @@ from risb.diagnostics import (
     ThermalLatticeDiagnostics,
 )
 from risb.impurity_solvers import FockitImpuritySolver, FockitThermalImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.optimize import (
     DIIS,
     FixedPointLoop,
@@ -50,11 +50,10 @@ def lattice(thermal: bool, diagnostics: DiagnosticObserver | None) -> BaseLattic
         h0_k,
         ONE_BAND,
         FockitImpuritySolver(h_int, ONE_BAND),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=40, n_target=1
-        ),
+        band_integrator=BandKIntegrator(beta=40),
         symmetrizers=[symmetrize_blocks],
         diagnostics=diagnostics,
+        n_target=1,
     )
 
 
@@ -65,7 +64,7 @@ def test_physical_mu_lattice_diagnostics_report_the_filling(tmp_path: Path) -> N
             {bl: bethe_h0_k(100) for bl, _ in ONE_BAND},
             ONE_BAND,
             FockitImpuritySolver(hubbard(2.0), ONE_BAND),
-            BandKIntegrator(WeightedKPointIntegrator(), beta=40),
+            BandKIntegrator(beta=40),
             symmetrizers=[symmetrize_blocks],
             n_target=1.0,
             diagnostics=diagnostics,

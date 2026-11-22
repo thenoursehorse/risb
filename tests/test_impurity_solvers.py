@@ -19,7 +19,7 @@ from risb.diagnostics import FockitDiagnostics, FockitThermalDiagnostics
 from risb.helpers_fockit import N_op, S2_op, h_int_kanamori
 from risb.impurity_solvers import FockitImpuritySolver, FockitThermalImpuritySolver
 from risb.impurity_solvers.fockit import ChargePredictor, charge_susceptibility
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.types import BlockMatrix
 
 type Model = tuple[
@@ -701,9 +701,8 @@ def test_complex_two_orbital_model_reaches_the_mott_state_with_a_thermal_impurit
         h0_k=build_two_orbital_complex_h0_k(),
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(h_int, gf_struct, beta=beta),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=beta, n_target=2
-        ),
+        band_integrator=BandKIntegrator(beta=beta),
+        n_target=2,
     )
     for bl, _ in gf_struct:
         S.Lambda[0][bl] = (0.5 * U + Up - 0.5 * J) * np.eye(2)

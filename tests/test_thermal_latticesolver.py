@@ -21,7 +21,7 @@ from risb.impurity_solvers import (
     FockitImpuritySolver,
     FockitThermalImpuritySolver,
 )
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.optimize import (
     DIIS,
     FixedPointLoop,
@@ -236,12 +236,9 @@ def test_low_temperature_solution_is_the_zero_temperature_solution(
         gf_struct, h0_k, B = ONE_BAND, {bl: bethe_h0_k(400) for bl, _ in ONE_BAND}, 3
     beta = 400
     bath_size = {bl: B * size for bl, size in gf_struct}
-    # Half filled. The quasiparticle bands of LatticeSolver also hold the
-    # ghost electrons
+    # Half filled
     n_target = sum(size for _, size in gf_struct) / 2
-    band_integrator = BandKIntegrator(
-        WeightedKPointIntegrator(), beta=beta, n_target=n_target * B
-    )
+    band_integrator = BandKIntegrator(beta=beta)
     S0 = LatticeSolver(
         h0_k,
         gf_struct,
@@ -249,9 +246,10 @@ def test_low_temperature_solution_is_the_zero_temperature_solution(
         band_integrator,
         symmetrizers=[symmetrize_blocks],
         bath_size=[bath_size],
+        n_target=n_target,
     )
     S0.solve(tol=1e-11)
-    assert band_integrator.mu is not None
+    assert S0.qp_mu is not None
     S = ThermalLatticeSolver(
         h0_k,
         gf_struct,
@@ -259,7 +257,7 @@ def test_low_temperature_solution_is_the_zero_temperature_solution(
             h, gf_struct, bath_size=bath_size, beta=beta, **EXACT_THERMAL
         ),
         beta=beta,
-        mu=band_integrator.mu if fixed == "mu" else None,
+        mu=S0.qp_mu if fixed == "mu" else None,
         symmetrizers=[symmetrize_blocks],
         bath_size=[bath_size],
         n_target=n_target if fixed == "filling" else None,
@@ -270,7 +268,7 @@ def test_low_temperature_solution_is_the_zero_temperature_solution(
             S.R[0][bl] = random_unitary(2, seed=1).conj().T
     S.solve(tol=1e-10)
     assert S.self_consistency_error < 1e-8
-    assert S.mu == pytest.approx(band_integrator.mu, abs=1e-8)
+    assert S.mu == pytest.approx(S0.qp_mu, abs=1e-8)
     for bl, _ in gf_struct:
         assert S.Z[0][bl] == pytest.approx(S0.Z[0][bl], abs=1e-8)
         assert S.rho_c[0][bl] == pytest.approx(S0.rho_c[0][bl], abs=1e-8)
@@ -341,9 +339,10 @@ def test_grand_potential_at_low_temperature_is_the_zero_temperature_lagrangian()
         h0_k={bl: bethe_h0_k(400) for bl, _ in ONE_BAND},
         gf_struct=ONE_BAND,
         impurity_solvers=impurity_solver_0,
-        band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=beta, mu=mu),
+        band_integrator=BandKIntegrator(beta=beta),
         symmetrizers=[symmetrize_blocks],
         bath_size=[bath_size],
+        mu=mu,
     )
     for bl, _ in ONE_BAND:
         S0.Lambda[0][bl] = S0.Lambda[0][bl] + mu * np.eye(3)

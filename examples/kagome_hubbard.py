@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from risb import LatticeSolver
 from risb.helpers_fockit import N_op, S2_op
 from risb.impurity_solvers import DummyImpuritySolver, FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.types import BlockMatrix, ZeroTemperatureImpuritySolver
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -74,9 +74,7 @@ h0_k = get_h0_k(t=1, nkx=18, spin_names=spin_names)
 # Set up the k-space sums and band filling.
 beta = 40  # inverse temperature
 n_target = 3  # half-filling
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=beta, n_target=n_target
-)
+band_integrator = BandKIntegrator(beta=beta)
 
 # Define the local interaction
 U = 10
@@ -130,6 +128,7 @@ S = LatticeSolver(
     band_integrator=band_integrator,
     projectors=projectors,
     symmetrizers=[force_paramagnetic],
+    n_target=n_target,
 )
 
 # Solve

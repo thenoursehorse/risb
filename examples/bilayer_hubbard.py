@@ -8,7 +8,7 @@ from fockit.algebra import nc, zero
 from risb import LatticeSolver
 from risb.helpers_fockit import N_op, S2_op
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 # Set to logging.INFO to see each iteration of the solver
@@ -40,10 +40,8 @@ for o in range(n_orb):
 # Set up the k-space sums and band filling.
 beta = 40  # inverse temperature
 n_target = 2  # half-filling
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=beta, n_target=n_target
-)
-# or fix mu = U/2 -> band_integrator = BandKIntegrator(beta=beta, mu=mu)
+band_integrator = BandKIntegrator(beta=beta)
+# or fix mu = U/2 -> LatticeSolver(..., mu=mu)
 
 # (Optional) set up function to symmetrize mean-field matrices
 # def symmetries(A):
@@ -79,6 +77,7 @@ S = LatticeSolver(
     gf_struct=gf_struct,
     impurity_solvers=impurity_solver,
     band_integrator=band_integrator,
+    n_target=n_target,
 )
 # symmetrizers=[symmetries])
 

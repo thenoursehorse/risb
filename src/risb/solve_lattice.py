@@ -24,14 +24,7 @@ import numpy as np
 
 from risb import helpers
 from risb.diagnostics import DiagnosticObserver
-from risb.kintegration import (
-    BandKIntegration,
-    BandKIntegrationResult,
-    BandObservables,
-    Hamiltonian,
-    KPoints,
-    max_occupation_slope,
-)
+from risb.kintegration import BandKIntegrator, Bands, max_occupation_slope
 from risb.solve_lattice_base import BaseLatticeSolver
 from risb.stabilization import (
     FullEmptyPinning,
@@ -70,8 +63,8 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
 
     Parameters
     ----------
-    band_integrator : risb.kintegration.BandKIntegration
-        Integrates the quasiparticle densities and kinetic matrices.
+    band_integrator : risb.kintegration.BandKIntegrator
+        k-point weights, smearing and beta of the quasiparticle bands.
     pin_full_empty : risb.types.PinFullEmpty or None, optional
         Sets the levels of full or empty auxiliary orbitals. Default is
         :class:`risb.stabilization.FullEmptyPinning` with its default parameters.
@@ -86,7 +79,7 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, h0_k_evaluator, projectors_evaluator, gauge_fix, clip_r
+    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r
         As in :class:`.BaseLatticeSolver`.
 
     """
@@ -99,7 +92,7 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
         gf_struct: GfStruct | list[GfStruct],
         impurity_solvers: ZeroTemperatureImpuritySolver
         | Sequence[ZeroTemperatureImpuritySolver],
-        band_integrator: BandKIntegration,
+        band_integrator: BandKIntegrator,
         projectors: Sequence[BlockMatrixLike] | None = None,
         gf_struct_mapping: Sequence[Mapping[str, str]] | None = None,
         symmetrizers: Sequence[Symmetrize] = (),
@@ -108,9 +101,6 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
         double_counting: Callable[[int, BlockMatrix], BlockMatrixLike] | None = None,
         *,
         bath_size: Sequence[Mapping[str, int]] | None = None,
-        h0_k_evaluator: Callable[[KPoints], BlockMatrixLike] | None = None,
-        projectors_evaluator: Callable[[KPoints], Sequence[BlockMatrixLike]]
-        | None = None,
         pin_full_empty: PinFullEmpty | None = _DEFAULT_PINNING,
         density_feedback: DensityFeedback | None = None,
         gauge_fix: GaugeFix | None = None,
@@ -134,8 +124,6 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
             double_counting=double_counting,
             bath_size=bath_size,
             band_integrator=band_integrator,
-            h0_k_evaluator=h0_k_evaluator,
-            projectors_evaluator=projectors_evaluator,
             gauge_fix=gauge_fix,
             clip_r=clip_r,
         )
@@ -306,11 +294,8 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
         return R, Lambda
 
     def _occupation_slope(self) -> float:
-        smearing = getattr(self.band_integrator, "smearing", None)
-        if smearing is None:
-            return np.inf
         return max_occupation_slope(
-            smearing, getattr(self.band_integrator, "beta", np.inf)
+            self.band_integrator.smearing, self.band_integrator.beta
         )
 
 
@@ -318,23 +303,90 @@ class LatticeSolver(ZeroTemperatureLatticeSolver):
     """
     Rotationally invariant slave-bosons (RISB) lattice solver with a local interaction on each cluster.
 
-    It solves the zero-temperature RISB equations, with the chemical potential
-    of the quasiparticle bands set by their filling on `band_integrator`.
+    It solves the zero-temperature RISB equations, with the quasiparticle
+    bands holding `n_target` electrons per unit cell or filled up to the
+    chemical potential `mu`.
 
     Parameters
     ----------
-    band_integrator : risb.kintegration.BandKIntegration
-        Integrates the quasiparticle densities and kinetic matrices.
-        Set beta and the band filling on this integrator.
+    band_integrator : risb.kintegration.BandKIntegrator
+        k-point weights, smearing and beta of the quasiparticle bands.
+    n_target : float, optional
+        Number of electrons per unit cell. In each cycle the quasiparticle
+        bands are filled with it plus :attr:`n_ghost_electrons`.
+    mu : float, optional
+        Fill the quasiparticle bands up to this chemical potential instead.
     pin_full_empty, density_feedback, diagnostics
         As in :class:`.ZeroTemperatureLatticeSolver`.
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, h0_k_evaluator, projectors_evaluator, gauge_fix, clip_r
+    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r
         As in :class:`.BaseLatticeSolver`.
 
     """
+
+    def __init__(
+        self,
+        h0_k: BlockMatrixLike,
+        gf_struct: GfStruct | list[GfStruct],
+        impurity_solvers: ZeroTemperatureImpuritySolver
+        | Sequence[ZeroTemperatureImpuritySolver],
+        band_integrator: BandKIntegrator,
+        projectors: Sequence[BlockMatrixLike] | None = None,
+        gf_struct_mapping: Sequence[Mapping[str, str]] | None = None,
+        symmetrizers: Sequence[Symmetrize] = (),
+        force_real: bool = False,
+        check_projectors: bool = False,
+        double_counting: Callable[[int, BlockMatrix], BlockMatrixLike] | None = None,
+        *,
+        n_target: float | None = None,
+        mu: float | None = None,
+        bath_size: Sequence[Mapping[str, int]] | None = None,
+        pin_full_empty: PinFullEmpty | None = _DEFAULT_PINNING,
+        density_feedback: DensityFeedback | None = None,
+        gauge_fix: GaugeFix | None = None,
+        clip_r: bool = True,
+        force_real_atol: float = 1e-12,
+        force_real_rtol: float = 1e-10,
+        diagnostics: DiagnosticObserver | None = None,
+    ) -> None:
+        if (n_target is None) == (mu is None):
+            msg = "Need one of mu or n_target !"
+            raise ValueError(msg)
+        super().__init__(
+            h0_k,
+            gf_struct,
+            impurity_solvers,
+            band_integrator,
+            projectors=projectors,
+            gf_struct_mapping=gf_struct_mapping,
+            symmetrizers=symmetrizers,
+            force_real=force_real,
+            check_projectors=check_projectors,
+            double_counting=double_counting,
+            bath_size=bath_size,
+            pin_full_empty=pin_full_empty,
+            density_feedback=density_feedback,
+            gauge_fix=gauge_fix,
+            clip_r=clip_r,
+            force_real_atol=force_real_atol,
+            force_real_rtol=force_real_rtol,
+            diagnostics=diagnostics,
+        )
+        # The quasiparticle bands are filled with one of these. self.mu and
+        # self.n_target stay None: they belong to the physical orbitals
+        self._qp_filling_target = (
+            None if n_target is None else n_target + self.n_ghost_electrons
+        )
+        self._fixed_qp_mu = mu
+
+    @override
+    def _band_chemical_potential(self, bands: Bands) -> tuple[float, float]:
+        if self._qp_filling_target is None:
+            assert self._fixed_qp_mu is not None
+            return self._fixed_qp_mu, 0.0
+        return self.band_integrator.find_mu(bands, self._qp_filling_target)
 
 
 class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
@@ -357,9 +409,8 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
 
     Parameters
     ----------
-    band_integrator : risb.kintegration.BandKIntegration
-        Integrates the quasiparticle densities and kinetic matrices. Set beta
-        on this integrator. Its mu and filling are not used.
+    band_integrator : risb.kintegration.BandKIntegrator
+        k-point weights, smearing and beta of the quasiparticle bands.
     mu : float, optional
         Chemical potential, or with `n_target` the starting guess for it. The
         starting :attr:`Lambda` is shifted by `mu`. Default (only with
@@ -425,7 +476,7 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, check_projectors, double_counting, bath_size, h0_k_evaluator, projectors_evaluator, pin_full_empty, gauge_fix, clip_r, force_real_atol, force_real_rtol, diagnostics
+    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, check_projectors, double_counting, bath_size, pin_full_empty, gauge_fix, clip_r, force_real_atol, force_real_rtol, diagnostics
         As in :class:`.ZeroTemperatureLatticeSolver`.
 
     """
@@ -436,7 +487,7 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
         gf_struct: GfStruct | list[GfStruct],
         impurity_solvers: ZeroTemperatureImpuritySolver
         | Sequence[ZeroTemperatureImpuritySolver],
-        band_integrator: BandKIntegration,
+        band_integrator: BandKIntegrator,
         projectors: Sequence[BlockMatrixLike] | None = None,
         gf_struct_mapping: Sequence[Mapping[str, str]] | None = None,
         symmetrizers: Sequence[Symmetrize] = (),
@@ -456,9 +507,6 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
         impurity_charge_predictor: Sequence[ImpurityChargePredictor | None]
         | None = None,
         bath_size: Sequence[Mapping[str, int]] | None = None,
-        h0_k_evaluator: Callable[[KPoints], BlockMatrixLike] | None = None,
-        projectors_evaluator: Callable[[KPoints], Sequence[BlockMatrixLike]]
-        | None = None,
         pin_full_empty: PinFullEmpty | None = _DEFAULT_PINNING,
         density_feedback: DensityFeedback | None = _DEFAULT_FEEDBACK,
         gauge_fix: GaugeFix | None = None,
@@ -479,8 +527,6 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
             check_projectors=check_projectors,
             double_counting=double_counting,
             bath_size=bath_size,
-            h0_k_evaluator=h0_k_evaluator,
-            projectors_evaluator=projectors_evaluator,
             pin_full_empty=pin_full_empty,
             density_feedback=density_feedback,
             gauge_fix=gauge_fix,
@@ -503,21 +549,21 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
         )
 
     @override
-    def integrate_bands(
-        self, hamiltonian: Hamiltonian, observables: BandObservables
-    ) -> BandKIntegrationResult:
-        """Integrate the quasiparticle bands at :attr:`mu`, with the filling kept within `max_qp_filling_deviation` of its value at a solution."""
-        result = super().integrate_bands(hamiltonian, observables)
+    def _band_chemical_potential(self, bands: Bands) -> tuple[float, float]:
+        # mu, with the filling of the quasiparticle bands kept within
+        # max_qp_filling_deviation of its value at a solution
+        assert self.mu is not None
         if self.n_target is None or self.max_qp_filling_deviation is None:
-            return result
+            return self.mu, 0.0
+        integrator = self.band_integrator
         filling = self.n_target + self.n_ghost_electrons
-        excess = result.n_electrons - filling
+        excess = integrator.electron_count(bands, self.mu, beta=self.beta) - filling
         if abs(excess) <= self.max_qp_filling_deviation:
-            return result
-        result = self.band_integrator.integrate(
-            hamiltonian,
-            observables=observables,
-            n_target=filling + np.copysign(self.max_qp_filling_deviation, excess),
+            return self.mu, 0.0
+        mu, dmu = integrator.find_mu(
+            bands,
+            filling + np.copysign(self.max_qp_filling_deviation, excess),
+            beta=self.beta,
         )
-        self.mu = float(result.mu)
-        return result
+        self.mu = mu + dmu
+        return mu, dmu

@@ -8,7 +8,7 @@ from fockit.algebra import OpSum, nc, zero
 from risb import LatticeSolver
 from risb.helpers_fockit import N_op, S2_op
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.types import BlockMatrix
 
 
@@ -37,9 +37,7 @@ h_int = hubbard(U=0, n_orb=n_orb)
 # Set up the k-space sums and band filling.
 beta = 40  # inverse temperature
 n_target = 1  # half-filling
-band_integrator = BandKIntegrator(
-    WeightedKPointIntegrator(), beta=beta, n_target=n_target
-)
+band_integrator = BandKIntegrator(beta=beta)
 
 
 # Symmetrize spin blocks to be the same (paramagnetism)
@@ -71,6 +69,7 @@ S = LatticeSolver(
     band_integrator=band_integrator,
     symmetrizers=[force_paramagnetic],
     force_real=True,
+    n_target=n_target,
 )
 
 # Some observables

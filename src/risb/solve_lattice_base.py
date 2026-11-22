@@ -32,14 +32,7 @@ from risb import helpers
 from risb.diagnostics import DiagnosticObserver
 from risb.diagnostics.output import stage
 from risb.impurity_solvers.dummy import DummyImpuritySolver
-from risb.kintegration import (
-    BandKIntegration,
-    BandKIntegrationResult,
-    BandObservables,
-    Hamiltonian,
-    IntegralValues,
-    KPoints,
-)
+from risb.kintegration import BandKIntegrator, Bands
 from risb.optimize import DIIS, NewtonSolver, ScipyRoot, SolveResult, solve_fixed_point
 from risb.optimize.fixed_point import Callback
 from risb.stabilization import MuNewtonStep, MuUnitStep, clip_singular_values
@@ -154,22 +147,15 @@ class BaseLatticeSolver(ABC):
         blocks, must be even. The filling of the quasiparticle bands is then
         :attr:`n_ghost_electrons` more than the physical filling. Default is the size
         of each block (``B = 1``), i.e., RISB without ghosts.
-    band_integrator : risb.kintegration.BandKIntegration
-        Integrates band observables and supplies the numerical k-integration
-        method used for the local Hamiltonians.
-    h0_k_evaluator : callable, optional
-        Evaluate the original Hamiltonian at points of shape (n_k, dimension).
-        Required when integration chooses new points. h0_k remains the
-        reference mesh for initialization and sampled outputs.
-    projectors_evaluator : callable, optional
-        Evaluate all cluster projectors at those points. Required for
-        k-dependent projectors when h0_k_evaluator is supplied.
+    band_integrator : risb.kintegration.BandKIntegrator
+        k-point weights, smearing and beta of the quasiparticle bands on the
+        mesh of `h0_k`.
     mu : float, optional
         Chemical potential of the physical orbitals. The quasiparticle bands
         are filled at it, and :meth:`solve_impurities` passes it to the
-        ``set_h_imp`` of each impurity solver. Default is None: the band
-        integrator sets the chemical potential of the quasiparticle bands, and
-        the impurity solvers get none.
+        ``set_h_imp`` of each impurity solver. Default is None, for
+        :class:`.LatticeSolver`, which fills the quasiparticle bands itself;
+        the impurity solvers then get none.
     gauge_fix : risb.types.GaugeFix, optional
         Rotates the next :attr:`R` and :attr:`Lambda` of each block into a
         chosen quasiparticle basis, which does not change the physics, before
@@ -208,10 +194,7 @@ class BaseLatticeSolver(ABC):
         double_counting: Callable[[int, BlockMatrix], BlockMatrixLike] | None = None,
         *,
         bath_size: Sequence[Mapping[str, int]] | None = None,
-        band_integrator: BandKIntegration,
-        h0_k_evaluator: Callable[[KPoints], BlockMatrixLike] | None = None,
-        projectors_evaluator: Callable[[KPoints], Sequence[BlockMatrixLike]]
-        | None = None,
+        band_integrator: BandKIntegrator,
         mu: float | None = None,
         gauge_fix: GaugeFix | None = None,
         clip_r: bool = True,
@@ -222,8 +205,6 @@ class BaseLatticeSolver(ABC):
         #: risb.types.BlockMatrixLike : Non-interacting Hamiltonian in k-space.
         self.h0_k = h0_k
         self.band_integrator = band_integrator
-        self.h0_k_evaluator = h0_k_evaluator
-        self.projectors_evaluator = projectors_evaluator
         self.diagnostics = diagnostics
 
         # FIXME is this the best way to make sure gf_struct is a list of gf_struct?
@@ -267,16 +248,6 @@ class BaseLatticeSolver(ABC):
                 self._copies[i] = (originals[0], solver.rotations)
 
         self.projectors = projectors
-        if (
-            h0_k_evaluator is not None
-            and projectors_evaluator is None
-            and projectors is not None
-            and any(P.ndim == 3 for cluster in projectors for P in cluster.values())
-        ):
-            msg = (
-                "Supply projectors_evaluator for k-dependent projectors at new points."
-            )
-            raise ValueError(msg)
         if (self.projectors is not None) and (len(self.projectors) != self.n_clusters):
             msg = f"Need a projector (got {len(self.projectors)}) for each cluster (got {self.n_clusters}) !"
             raise ValueError(msg)
@@ -450,10 +421,16 @@ class BaseLatticeSolver(ABC):
         #: risb.types.BlockRealArray : k-point weights times the occupations
         #: of each quasiparticle band.
         self.weighted_occupations_qp: BlockRealArray = {}
-        #: risb.types.BlockMatrix or None : Quasiparticle densities on a supplied mesh.
+        #: risb.types.BlockMatrix or None : Quasiparticle density matrix at
+        #: each k-point.
         self.density_qp_k: BlockMatrix | None = None
-        #: risb.kintegration.BandKIntegrationResult or None : Last completed band integral.
-        self.band_integration_result: BandKIntegrationResult | None = None
+        #: float or None : Chemical potential at which the last
+        #: :meth:`update_bands` filled the quasiparticle bands.
+        self.qp_mu: float | None = None
+        #: float or None : Number of electrons per unit cell in the
+        #: quasiparticle bands after the last :meth:`update_bands`, ghosts
+        #: included.
+        self.qp_filling: float | None = None
 
         #: risb.types.BlockRealArray : Eigenvalues of the quasiparticle Hamiltonian.
         self.eigenvalues_qp: BlockRealArray = {}
@@ -682,135 +659,20 @@ class BaseLatticeSolver(ABC):
         return A_projected
 
     def _get_h0_loc_matrix(self) -> list[BlockMatrix]:
-        def get_local_terms(kpoints: KPoints | None) -> IntegralValues:
-            h0 = self.h0_k if kpoints is None else self._get_h0_at(kpoints)
-            projectors = self._get_projectors_at(kpoints)
-            values: IntegralValues = {}
-            for i, cluster in enumerate(self.gf_struct):
-                for block, _ in cluster:
-                    matrix = h0[self.gf_struct_mapping[i][block]]
-                    if projectors is not None:
-                        P = projectors[i][block]
-                        matrix = P @ matrix @ P.conj().swapaxes(-1, -2)
-                    values[i, block] = matrix
-            return values
-
-        samples = (
-            get_local_terms(None) if self.h0_k_evaluator is None else get_local_terms
-        )
-        result = self.band_integrator.kpoint_integrator.integrate(samples)
-        if not result.converged:
-            msg = "k-integration failed while calculating local Hamiltonians."
-            raise RuntimeError(msg)
-        h0_loc_matrix = [
-            {block: result.values[i, block] for block, _ in cluster}
-            for i, cluster in enumerate(self.gf_struct)
-        ]
+        h0_loc_matrix: list[BlockMatrix] = [{} for _ in self.gf_struct]
+        for i, cluster in enumerate(self.gf_struct):
+            for block, _ in cluster:
+                matrix = self.h0_k[self.gf_struct_mapping[i][block]]
+                if self.projectors is not None:
+                    P = self.projectors[i][block]
+                    matrix = P @ matrix @ P.conj().swapaxes(-1, -2)
+                h0_loc_matrix[i][block] = self.band_integrator.integrate(matrix)
         h0_loc_matrix = self._project(
             h0_loc_matrix, is_hermitian=True, name="h0_loc_matrix"
         )
         for symmetrize in self.symmetrizers:
             h0_loc_matrix = symmetrize(h0_loc_matrix)
         return h0_loc_matrix
-
-    def _get_h0_at(self, kpoints: KPoints) -> BlockMatrixLike:
-        assert self.h0_k_evaluator is not None
-        return self.h0_k_evaluator(kpoints)
-
-    def _get_projectors_at(
-        self, kpoints: KPoints | None
-    ) -> Sequence[BlockMatrixLike] | None:
-        if kpoints is not None and self.projectors_evaluator is not None:
-            return self.projectors_evaluator(kpoints)
-        return self.projectors
-
-    def _lattice_fields(
-        self, kpoints: KPoints | None
-    ) -> tuple[
-        BlockMatrixLike,
-        BlockMatrixLike,
-        BlockMatrixLike,
-        Sequence[BlockMatrixLike] | None,
-        Sequence[BlockMatrixLike] | None,
-    ]:
-        if kpoints is None:
-            return (
-                self.h0_kin_k,
-                self.R_full,
-                self.Lambda_full,
-                self.projectors,
-                self._projectors_qp,
-            )
-        h0 = self._get_h0_at(kpoints)
-        projectors = self._get_projectors_at(kpoints)
-        kinetic = helpers.get_h0_kin_k(
-            h0, projectors, self.gf_struct_mapping, h0_loc_matrix=self.h0_loc_matrix
-        )
-        qp_projectors = projectors
-        if self.n_ghost_electrons:
-            qp_projectors = helpers.get_ghost_projectors(
-                h0, self.bath_size, projectors, self.gf_struct_mapping
-            )
-        R, Lambda = helpers.upfold_r_lambda(
-            self.R, self.Lambda, kinetic, qp_projectors, self.gf_struct_mapping
-        )
-        return kinetic, R, Lambda, projectors, qp_projectors
-
-    def _get_band_integrands(self) -> tuple[Hamiltonian, BandObservables]:
-        def get_hamiltonian(kpoints: KPoints | None) -> BlockMatrix:
-            kinetic, R, Lambda, _, _ = self._lattice_fields(kpoints)
-            return {
-                block: helpers.get_h_qp(R[block], Lambda[block], h0)
-                for block, h0 in kinetic.items()
-            }
-
-        def get_risb_k_observables(
-            kpoints: KPoints | None,
-            density_k: BlockMatrixLike,
-            hole_density_k: BlockMatrixLike,
-        ) -> IntegralValues:
-            kinetic, R, Lambda, projectors, qp_projectors = self._lattice_fields(
-                kpoints
-            )
-            values: IntegralValues = {}
-            for i, cluster in enumerate(self.gf_struct):
-                for block, _ in cluster:
-                    lattice_block = self.gf_struct_mapping[i][block]
-                    density = density_k[lattice_block]
-                    hole_density = hole_density_k[lattice_block]
-                    h_qp = helpers.get_h_qp(
-                        R[lattice_block], Lambda[lattice_block], kinetic[lattice_block]
-                    )
-                    # h_qp commutes with the density matrices, so these are
-                    # Hermitian
-                    energy = h_qp @ density
-                    hole_energy = h_qp @ hole_density
-                    ke = (
-                        kinetic[lattice_block]
-                        @ R[lattice_block].conj().swapaxes(-1, -2)
-                        @ density
-                    )
-                    if projectors is not None:
-                        ke = projectors[i][block] @ ke
-                    if qp_projectors is not None:
-                        P = qp_projectors[i][block]
-                        P_dag = P.conj().swapaxes(-1, -2)
-                        density = P @ density @ P_dag
-                        hole_density = P @ hole_density @ P_dag
-                        energy = P @ energy @ P_dag
-                        hole_energy = P @ hole_energy @ P_dag
-                        ke = ke @ P_dag
-                    values["rho_qp", i, block] = density.swapaxes(-1, -2)
-                    values["hole_rho_qp", i, block] = hole_density.swapaxes(-1, -2)
-                    values["particle_energy_qp", i, block] = energy.swapaxes(-1, -2)
-                    values["hole_energy_qp", i, block] = hole_energy.swapaxes(-1, -2)
-                    values["lopsided_ke_qp", i, block] = ke
-            return values
-
-        hamiltonian = (
-            get_hamiltonian(None) if self.h0_k_evaluator is None else get_hamiltonian
-        )
-        return hamiltonian, get_risb_k_observables
 
     def get_x(self) -> NDArray[np.float64]:
         """
@@ -967,13 +829,14 @@ class BaseLatticeSolver(ABC):
 
     def update_bands(self) -> None:
         """
-        Integrate the quasiparticle bands of :attr:`R` and :attr:`Lambda` with :meth:`integrate_bands`.
+        Diagonalize and fill the quasiparticle bands of :attr:`R` and :attr:`Lambda`.
 
-        Sets :attr:`band_integration_result`, the quasiparticle eigenstates and
-        densities, and :attr:`rho_qp`, :attr:`hole_rho_qp`,
+        Sets :attr:`qp_mu`, :attr:`qp_filling`, the quasiparticle eigenstates
+        and densities, and :attr:`rho_qp`, :attr:`hole_rho_qp`,
         :attr:`particle_energy_qp`, :attr:`hole_energy_qp` and
         :attr:`lopsided_ke_qp` of each cluster.
         """
+        integrator = self.band_integrator
         # Make R, Lambda in supercell basis from basis of the clusters. The
         # orbitals in no cluster keep their bands: R = 1, Lambda = 0 there
         with self._stage("bands"):
@@ -984,34 +847,59 @@ class BaseLatticeSolver(ABC):
                 self._projectors_qp,
                 self.gf_struct_mapping,
             )
-
-            hamiltonian, observables = self._get_band_integrands()
+            h_qp = {
+                bl: helpers.get_h_qp(self.R_full[bl], self.Lambda_full[bl], h0)
+                for bl, h0 in self.h0_kin_k.items()
+            }
+            bands = integrator.diagonalize(h_qp)
 
         with self._stage("densities"):
-            result = self.integrate_bands(hamiltonian, observables)
-            self.band_integration_result = result
-            if not result.converged:
-                msg = "Band integration did not meet its requested accuracy."
-                raise RuntimeError(msg)
-            self.eigenvalues_qp = result.eigenvalues
-            self.eigenvectors_qp = result.eigenvectors
-            self.density_qp_k = result.density_k
-            self.weighted_occupations_qp = (
-                {
-                    block: f * result.weights[:, None]
-                    for block, f in result.occupations.items()
-                }
-                if result.weights is not None
-                else {}
-            )
+            mu, dmu = self._band_chemical_potential(bands)
+            occupations = integrator.occupations(bands, mu, dmu, beta=self.beta)
+            holes = integrator.hole_occupations(bands, mu, dmu, beta=self.beta)
+            rho_k = bands.to_orbital_basis(occupations)
+            hole_rho_k = bands.to_orbital_basis(holes)
+            self.qp_mu = mu + dmu
+            self.qp_filling = integrator.electron_count(bands, mu, dmu, beta=self.beta)
+            self.eigenvalues_qp = bands.eigenvalues
+            self.eigenvectors_qp = bands.eigenvectors
+            self.density_qp_k = rho_k
+            n_k = next(iter(occupations.values())).shape[0]
+            weights = integrator.kpoint_weights(n_k)
+            self.weighted_occupations_qp = {
+                bl: f * weights[:, None] for bl, f in occupations.items()
+            }
             for i, cluster in enumerate(self.gf_struct):
                 for block, _ in cluster:
-                    self.rho_qp[i][block] = result.values["rho_qp", i, block]
-                    for name in ("hole_rho_qp", "particle_energy_qp", "hole_energy_qp"):
-                        getattr(self, name)[i][block] = result.values[name, i, block]
-                    self.lopsided_ke_qp[i][block] = result.values[
-                        "lopsided_ke_qp", i, block
+                    bl = self.gf_struct_mapping[i][block]
+                    # h_qp commutes with the density matrices, so the energies
+                    # are Hermitian
+                    matrices = [
+                        rho_k[bl],
+                        hole_rho_k[bl],
+                        h_qp[bl] @ rho_k[bl],
+                        h_qp[bl] @ hole_rho_k[bl],
                     ]
+                    ke = (
+                        self.h0_kin_k[bl]
+                        @ self.R_full[bl].conj().swapaxes(-1, -2)
+                        @ rho_k[bl]
+                    )
+                    if self.projectors is not None:
+                        ke = self.projectors[i][block] @ ke
+                    if self._projectors_qp is not None:
+                        P = self._projectors_qp[i][block]
+                        P_dag = P.conj().swapaxes(-1, -2)
+                        matrices = [P @ M @ P_dag for M in matrices]
+                        ke = ke @ P_dag
+                    rho, hole_rho, energy, hole_energy = (
+                        integrator.integrate(M.swapaxes(-1, -2)) for M in matrices
+                    )
+                    self.rho_qp[i][block] = rho
+                    self.hole_rho_qp[i][block] = hole_rho
+                    self.particle_energy_qp[i][block] = energy
+                    self.hole_energy_qp[i][block] = hole_energy
+                    self.lopsided_ke_qp[i][block] = integrator.integrate(ke)
 
             # FIXME More expensive to do this than just storing and working with the coefficients, but
             # nothing compared to solving the impurity problem so this is likely fine
@@ -1035,13 +923,11 @@ class BaseLatticeSolver(ABC):
                 # self.lopsided_ke_qp = symmetrize(self.lopsided_ke_qp) # FIXME can I do it to ke as well? It should have same symm as D
                 # self.ke_qp = symmetrize(self.ke_qp)
 
-    def integrate_bands(
-        self, hamiltonian: Hamiltonian, observables: BandObservables
-    ) -> BandKIntegrationResult:
-        """Integrate the quasiparticle density and kinetic observables at :attr:`mu` and :attr:`beta`, or with the chemical potential and inverse temperature of `band_integrator` where they are None."""
-        return self.band_integrator.integrate(
-            hamiltonian, observables=observables, mu=self.mu, beta=self.beta
-        )
+    def _band_chemical_potential(self, bands: Bands) -> tuple[float, float]:  # noqa: ARG002
+        # The chemical potential mu, and its correction dmu smaller than the
+        # rounding error of mu, up to which update_bands fills the bands
+        assert self.mu is not None
+        return self.mu, 0.0
 
     @abstractmethod
     def update_bath(self) -> None:
@@ -1316,9 +1202,9 @@ class BaseLatticeSolver(ABC):
         those of the bands of the orbitals in no cluster, at the chemical
         potential of the last refit of the impurities.
         """
-        assert self.band_integration_result is not None
+        assert self.qp_filling is not None
         return float(
-            self.band_integration_result.n_electrons
+            self.qp_filling
             + self._outside_filling_change
             + sum(
                 np.trace(self.rho_c[i][bl]).real - np.trace(self.rho_qp[i][bl]).real
@@ -1482,65 +1368,33 @@ class BaseLatticeSolver(ABC):
         # Electrons in the bands of the orbitals in no cluster, as a function
         # of the change dmu of mu and Lambda
         assert self.mu is not None
-        mu = self.mu
-
-        def h_qp_and_cluster_projector(
-            kpoints: KPoints | None,
-        ) -> tuple[BlockMatrix, BlockMatrix]:
-            kinetic: BlockMatrixLike
-            R: BlockMatrixLike
-            Lambda: BlockMatrixLike
-            if kpoints is None:
-                kinetic, qp_projectors = self.h0_kin_k, self._projectors_qp
-                R, Lambda = helpers.upfold_r_lambda(
-                    self.R, self.Lambda, kinetic, qp_projectors, self.gf_struct_mapping
-                )
-            else:
-                kinetic, R, Lambda, _, qp_projectors = self._lattice_fields(kpoints)
-            h_qp = {
-                bl: helpers.get_h_qp(R[bl], Lambda[bl], h0)
-                for bl, h0 in kinetic.items()
-            }
-            identities = [
-                {bl: np.eye(L.shape[0]) for bl, L in Lambda_i.items()}
-                for Lambda_i in self.Lambda
-            ]
-            C = helpers.upfold(
-                identities, kinetic, qp_projectors, self.gf_struct_mapping
-            )
-            return h_qp, C
-
-        if self.h0_k_evaluator is None:
-            h_qp_now, C_now = h_qp_and_cluster_projector(None)
-
-        def integrands(dmu: float) -> tuple[Hamiltonian, BandObservables]:
-            if self.h0_k_evaluator is None:
-                return {
-                    bl: h + dmu * C_now[bl] for bl, h in h_qp_now.items()
-                }, lambda _, density_k, __: {
-                    "outside": helpers.get_outside_filling_k(density_k, C_now)
-                }
-
-            def hamiltonian(kpoints: KPoints | None) -> BlockMatrix:
-                h_qp, C = h_qp_and_cluster_projector(kpoints)
-                return {bl: h + dmu * C[bl] for bl, h in h_qp.items()}
-
-            def observables(
-                kpoints: KPoints | None,
-                density_k: BlockMatrixLike,
-                _hole_density_k: BlockMatrixLike,
-            ) -> IntegralValues:
-                _, C = h_qp_and_cluster_projector(kpoints)
-                return {"outside": helpers.get_outside_filling_k(density_k, C)}
-
-            return hamiltonian, observables
+        mu, integrator = self.mu, self.band_integrator
+        R, Lambda = helpers.upfold_r_lambda(
+            self.R,
+            self.Lambda,
+            self.h0_kin_k,
+            self._projectors_qp,
+            self.gf_struct_mapping,
+        )
+        h_qp = {
+            bl: helpers.get_h_qp(R[bl], Lambda[bl], h0)
+            for bl, h0 in self.h0_kin_k.items()
+        }
+        identities = [
+            {bl: np.eye(L.shape[0]) for bl, L in Lambda_i.items()}
+            for Lambda_i in self.Lambda
+        ]
+        C = helpers.upfold(
+            identities, self.h0_kin_k, self._projectors_qp, self.gf_struct_mapping
+        )
 
         def filling(dmu: float) -> float:
-            hamiltonian, observables = integrands(dmu)
-            result = self.band_integrator.integrate(
-                hamiltonian, observables=observables, mu=mu + dmu, beta=self.beta
+            bands = integrator.diagonalize(
+                {bl: h + dmu * C[bl] for bl, h in h_qp.items()}
             )
-            return float(result.values["outside"].real)
+            occupations = integrator.occupations(bands, mu, dmu, beta=self.beta)
+            outside = helpers.get_outside_filling_k(bands.eigenvectors, occupations, C)
+            return float(integrator.integrate(outside))
 
         return filling
 
@@ -1554,14 +1408,17 @@ class BaseLatticeSolver(ABC):
             self._projectors_qp,
             self.gf_struct_mapping,
         )
-        hamiltonian, _ = self._get_band_integrands()
-        return float(
-            self.band_integrator.integrate(
-                hamiltonian,
-                beta=self.beta,
-                n_target=n_target + self.n_ghost_electrons,
-            ).mu
+        h_qp = {
+            bl: helpers.get_h_qp(self.R_full[bl], self.Lambda_full[bl], h0)
+            for bl, h0 in self.h0_kin_k.items()
+        }
+        integrator = self.band_integrator
+        mu, dmu = integrator.find_mu(
+            integrator.diagonalize(h_qp),
+            n_target + self.n_ghost_electrons,
+            beta=self.beta,
         )
+        return mu + dmu
 
 
 def _shifted(A: list[BlockMatrix], shift: float) -> list[BlockMatrix]:

@@ -23,7 +23,7 @@ from adiis_hard import ThermalObjective, thermal_observation, timeout
 from fockit.algebra import nc
 
 from risb import helpers
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.optimize.diis import extrapolate
 
 logger = logging.getLogger(__name__)
@@ -174,16 +174,16 @@ def run_root_diis(
     else:
         problem.solver.band_integrator = (
             BandKIntegrator(
-                WeightedKPointIntegrator(),
                 smearing=half_filled_occupations,
                 beta=np.inf,
-                mu=0,
             )
             if sharp_bands
-            else BandKIntegrator(
-                WeightedKPointIntegrator(), beta=1e6, n_target=problem.bath_size
-            )
+            else BandKIntegrator(beta=1e6)
         )
+        if sharp_bands:
+            # half_filled_occupations ignores mu, so the bands need no mu search
+            problem.solver._qp_filling_target = None
+            problem.solver._fixed_qp_mu = 0.0
     solver = problem.solver
     D, Lambda_c = (
         problem.matrices(initial)

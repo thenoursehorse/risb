@@ -26,7 +26,7 @@ from scipy.optimize import minimize, root
 
 from risb import LatticeSolver, helpers
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.types import BlockMatrix
 
 logger = logging.getLogger(__name__)
@@ -93,10 +93,11 @@ class BetheObjective:
             dict.fromkeys(SPINS, self.eps[:, None, None]),
             [(bl, 1) for bl in SPINS],
             self.impurity,
-            BandKIntegrator(WeightedKPointIntegrator(), beta=1e6, n_target=bath_size),
+            BandKIntegrator(beta=1e6),
             symmetrizers=[paramagnetic],
             force_real=True,
             bath_size=[dict.fromkeys(SPINS, bath_size)],
+            n_target=1,
         )
         reference = self.solver.solve(tol=1e-11, maxiter=500)
         if not reference.converged:

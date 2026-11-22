@@ -27,12 +27,7 @@ from numpy.typing import NDArray
 
 from risb import helpers
 from risb.diagnostics import DiagnosticObserver
-from risb.kintegration import (
-    BandKIntegration,
-    BandKIntegrator,
-    KPoints,
-    WeightedKPointIntegrator,
-)
+from risb.kintegration import BandKIntegrator
 from risb.optimize import DIIS, NewtonSolver, OnPlateau, ScipyRoot, SolveResult
 from risb.optimize.fixed_point import Callback
 from risb.solve_lattice_base import BaseLatticeSolver
@@ -122,10 +117,10 @@ class ThermalLatticeSolver(BaseLatticeSolver):
     max_mu_refits : int, optional
         Largest number of refits in a cycle. When they run out, the cycle
         carries on.
-    band_integrator : risb.kintegration.BandKIntegration, optional
-        Band integration method. If omitted, use Fermi smearing on the
-        supplied equally weighted mesh. Each cycle evaluates the band
-        integrals at the physical beta and the current chemical potential.
+    band_integrator : risb.kintegration.BandKIntegrator, optional
+        k-point weights and smearing of the quasiparticle bands. Default is
+        Fermi smearing with equal weights. The bands are filled at the
+        physical beta and the current chemical potential.
     density_matching_jacobian : {"2-point", "analytic"}, optional
         Use finite differences (``"2-point"``) or analytic
         derivatives (``"analytic"``) for both density-matching steps.
@@ -148,7 +143,7 @@ class ThermalLatticeSolver(BaseLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, h0_k_evaluator, projectors_evaluator, gauge_fix, clip_r
+    h0_k, gf_struct, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r
         As in :class:`.BaseLatticeSolver`.
 
     """
@@ -172,10 +167,7 @@ class ThermalLatticeSolver(BaseLatticeSolver):
         *,
         bath_size: Sequence[Mapping[str, int]] | None = None,
         n_target: float | None = None,
-        band_integrator: BandKIntegration | None = None,
-        h0_k_evaluator: Callable[[KPoints], BlockMatrixLike] | None = None,
-        projectors_evaluator: Callable[[KPoints], Sequence[BlockMatrixLike]]
-        | None = None,
+        band_integrator: BandKIntegrator | None = None,
         density_matching_jacobian: DensityMatchingJacobian = "2-point",
         density_matching_regularization: DensityMatchingRegularization = "uniform",
         density_matching_regularization_scale: float = 1e-3,
@@ -205,11 +197,9 @@ class ThermalLatticeSolver(BaseLatticeSolver):
             check_projectors=check_projectors,
             double_counting=double_counting,
             bath_size=bath_size,
-            band_integrator=BandKIntegrator(WeightedKPointIntegrator())
+            band_integrator=BandKIntegrator()
             if band_integrator is None
             else band_integrator,
-            h0_k_evaluator=h0_k_evaluator,
-            projectors_evaluator=projectors_evaluator,
             gauge_fix=gauge_fix,
             clip_r=clip_r,
         )

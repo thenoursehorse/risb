@@ -23,7 +23,7 @@ from risb import (
 from risb.gauge import lambda_eigenbasis
 from risb.helpers_fockit import h_int_kanamori
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.optimize import (
     DIIS,
     BianLi,
@@ -66,6 +66,7 @@ type Model = tuple[
     float,
     NDArray[np.float64],
     NDArray[np.float64],
+    float,
 ]
 
 
@@ -111,9 +112,7 @@ def one_band() -> Model:
     h_int = U * nc("up", 0) * nc("dn", 0)
     impurity_solver = FockitImpuritySolver(h_int, gf_struct)
     # band_integrator = BandKIntegrator(beta=beta, mu=mu)
-    band_integrator = BandKIntegrator(
-        WeightedKPointIntegrator(), beta=beta, n_target=n_target
-    )
+    band_integrator = BandKIntegrator(beta=beta)
     Lambda_expected = np.array([[2.0]])
     Z_expected = np.array([[0.437828801025]])
     return (
@@ -124,6 +123,7 @@ def one_band() -> Model:
         mu,
         Lambda_expected,
         Z_expected,
+        n_target,
     )
 
 
@@ -148,9 +148,7 @@ def bilayer() -> Model:
         h_int += U * nc("up", o) * nc("dn", o)
     impurity_solver = FockitImpuritySolver(h_int, gf_struct)
     # band_integrator = BandKIntegrator(beta=beta, mu=mu)
-    band_integrator = BandKIntegrator(
-        WeightedKPointIntegrator(), beta=beta, n_target=n_target
-    )
+    band_integrator = BandKIntegrator(beta=beta)
     Lambda_expected = np.array([[2.0, 0.114569681915], [0.114569681915, 2.0]])
     Z_expected = np.array([[0.452846149446, 0], [0, 0.452846149446]])
     return (
@@ -161,6 +159,7 @@ def bilayer() -> Model:
         mu,
         Lambda_expected,
         Z_expected,
+        n_target,
     )
 
 
@@ -188,10 +187,7 @@ def kanamori() -> Model:
         J_hund=J,
     )
     impurity_solver = FockitImpuritySolver(h_int, gf_struct)
-    band_integrator = BandKIntegrator(WeightedKPointIntegrator(), beta=beta, mu=mu)
-    band_integrator = BandKIntegrator(
-        WeightedKPointIntegrator(), beta=beta, n_target=n_target
-    )
+    band_integrator = BandKIntegrator(beta=beta)
     Lambda_expected = np.array([[3.0, 0.0], [0.0, 3.0]])
     Z_expected = np.array([[0.574940323948, 0.0], [0.0, 0.574940323948]])
     return (
@@ -202,6 +198,7 @@ def kanamori() -> Model:
         mu,
         Lambda_expected,
         Z_expected,
+        n_target,
     )
 
 
@@ -217,6 +214,7 @@ def test_diis_symmetrize(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = request.getfixturevalue(model)
     S = LatticeSolver(
         h0_k=h0_k,
@@ -224,12 +222,13 @@ def test_diis_symmetrize(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
             np.fill_diagonal(S.Lambda[i][bl], mu_expected)
     S.solve(tol=1e-12)
-    mu_calculated = band_integrator.mu
+    mu_calculated = S.qp_mu
     do_assert(
         subtests, mu_calculated, S.Lambda, S.Z, mu_expected, Lambda_expected, Z_expected
     )
@@ -247,18 +246,20 @@ def test_diis_nosymmetrize(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = request.getfixturevalue(model)
     S = LatticeSolver(
         h0_k=h0_k,
         gf_struct=[gf_struct],
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
             np.fill_diagonal(S.Lambda[i][bl], mu_expected)
     S.solve(tol=1e-12)
-    mu_calculated = band_integrator.mu
+    mu_calculated = S.qp_mu
     do_assert(
         subtests, mu_calculated, S.Lambda, S.Z, mu_expected, Lambda_expected, Z_expected
     )
@@ -288,6 +289,7 @@ def test_optimizer_history_can_be_transferred_between_residuals(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = one_band
     S = LatticeSolver(
         h0_k=h0_k,
@@ -295,6 +297,7 @@ def test_optimizer_history_can_be_transferred_between_residuals(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -320,7 +323,7 @@ def test_optimizer_history_can_be_transferred_between_residuals(
         assert result.converged
         do_assert(
             subtests,
-            band_integrator.mu,
+            S.qp_mu,
             S.Lambda,
             S.Z,
             mu_expected,
@@ -343,6 +346,7 @@ def test_scheduled_and_standalone_optimizers_reach_the_same_solution(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = request.getfixturevalue(model)
     optimizers: dict[str, NewtonSolver] = {
         "Pulay": DIIS(),
@@ -366,6 +370,7 @@ def test_scheduled_and_standalone_optimizers_reach_the_same_solution(
             impurity_solvers=[impurity_solver],
             band_integrator=band_integrator,
             symmetrizers=[symmetrize_blocks],
+            n_target=n_target,
         )
         for i in range(S.n_clusters):
             for bl, _ in S.gf_struct[i]:
@@ -376,7 +381,7 @@ def test_scheduled_and_standalone_optimizers_reach_the_same_solution(
         assert S.self_consistency_error < 1e-10, name
         do_assert(
             subtests,
-            band_integrator.mu,
+            S.qp_mu,
             S.Lambda,
             S.Z,
             mu_expected,
@@ -430,6 +435,7 @@ def test_scheduled_optimizers_reach_the_physical_solution(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = one_band
     S = LatticeSolver(
         h0_k=h0_k,
@@ -437,6 +443,7 @@ def test_scheduled_optimizers_reach_the_physical_solution(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -496,7 +503,7 @@ def test_scheduled_optimizers_reach_the_physical_solution(
         assert boundary.n_steps == boundary_steps
     do_assert(
         subtests,
-        band_integrator.mu,
+        S.qp_mu,
         S.Lambda,
         S.Z,
         mu_expected,
@@ -531,6 +538,7 @@ def test_plateau_recovery_respects_scheduler_phase_entries(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = one_band
     S = LatticeSolver(
         h0_k=h0_k,
@@ -538,6 +546,7 @@ def test_plateau_recovery_respects_scheduler_phase_entries(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -586,7 +595,7 @@ def test_plateau_recovery_respects_scheduler_phase_entries(
     assert continued.converged
     do_assert(
         subtests,
-        band_integrator.mu,
+        S.qp_mu,
         S.Lambda,
         S.Z,
         mu_expected,
@@ -606,6 +615,7 @@ def test_a_callback_residual_change_rechecks_convergence(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = one_band
     S = LatticeSolver(
         h0_k=h0_k,
@@ -613,6 +623,7 @@ def test_a_callback_residual_change_rechecks_convergence(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -637,7 +648,7 @@ def test_a_callback_residual_change_rechecks_convergence(
     assert converged.converged
     do_assert(
         subtests,
-        band_integrator.mu,
+        S.qp_mu,
         S.Lambda,
         S.Z,
         mu_expected,
@@ -657,6 +668,7 @@ def test_a_branching_schedule_continues_across_evaluation_budgets(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = one_band
     S = LatticeSolver(
         h0_k=h0_k,
@@ -664,6 +676,7 @@ def test_a_branching_schedule_continues_across_evaluation_budgets(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -745,7 +758,7 @@ def test_a_branching_schedule_continues_across_evaluation_budgets(
         assert visited == [0, 1, 0, 1, 0, 2]
         do_assert(
             subtests,
-            band_integrator.mu,
+            S.qp_mu,
             S.Lambda,
             S.Z,
             mu_expected,
@@ -782,6 +795,7 @@ def test_one_cycle_per_solve_from_x_next_reaches_the_solution(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = one_band
     S = LatticeSolver(
         h0_k=h0_k,
@@ -789,6 +803,7 @@ def test_one_cycle_per_solve_from_x_next_reaches_the_solution(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -805,7 +820,7 @@ def test_one_cycle_per_solve_from_x_next_reaches_the_solution(
     assert result.error < 1e-12
     do_assert(
         subtests,
-        band_integrator.mu,
+        S.qp_mu,
         S.Lambda,
         S.Z,
         mu_expected,
@@ -836,6 +851,7 @@ def test_scipy_root(
         mu_expected,
         Lambda_expected,
         Z_expected,
+        n_target,
     ) = request.getfixturevalue(model)
 
     S = LatticeSolver(
@@ -844,6 +860,7 @@ def test_scipy_root(
         impurity_solvers=[impurity_solver],
         band_integrator=band_integrator,
         symmetrizers=[symmetrize_blocks],
+        n_target=n_target,
     )
     for i in range(S.n_clusters):
         for bl, _ in S.gf_struct[i]:
@@ -854,7 +871,7 @@ def test_scipy_root(
         )
     )
     assert result.converged
-    mu_calculated = band_integrator.mu
+    mu_calculated = S.qp_mu
     do_assert(
         subtests, mu_calculated, S.Lambda, S.Z, mu_expected, Lambda_expected, Z_expected
     )
@@ -881,10 +898,9 @@ def test_three_orbital_kanamori_is_a_paramagnetic_mott_insulator() -> None:
         h0_k=build_cubic_h0_k(gf_struct=gf_struct, nkx=10, spatial_dim=3),
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(h_int, gf_struct),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=40, n_target=n_orb
-        ),
+        band_integrator=BandKIntegrator(beta=40),
         symmetrizers=[symmetrize_blocks],
+        n_target=n_orb,
     )
     assert S.solve(DIIS(policy=Pulay(error_fun="recursion")), tol=1e-8).converged
     for bl in S.Z[0]:
@@ -896,12 +912,13 @@ def test_three_orbital_kanamori_is_a_paramagnetic_mott_insulator() -> None:
 
 def two_orbital_complex_lattice(h_int: OpSum) -> tuple[LatticeSolver, BandKIntegrator]:
     gf_struct = [(bl, 2) for bl in ["up", "dn"]]
-    band_integrator = BandKIntegrator(WeightedKPointIntegrator(), beta=40, n_target=2)
+    band_integrator = BandKIntegrator(beta=40)
     S = LatticeSolver(
         h0_k=build_two_orbital_complex_h0_k(),
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(h_int, gf_struct),
         band_integrator=band_integrator,
+        n_target=2,
     )
     return S, band_integrator
 
@@ -916,10 +933,9 @@ def _bethe_ghost_lattice() -> LatticeSolver:
         impurity_solvers=FockitImpuritySolver(
             2.4 * nc("up", 0) * nc("dn", 0), gf_struct, bath_size=bath_size
         ),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=200, n_target=1 + (B - 1)
-        ),
+        band_integrator=BandKIntegrator(beta=200),
         bath_size=[bath_size],
+        n_target=1,
     )
 
 
@@ -961,12 +977,12 @@ def test_quasiparticle_basis_of_the_starting_guess_does_not_change_the_physics()
     )
     results = []
     for u in [np.eye(2), random_unitary(2, seed=1), random_unitary(2, seed=2)]:
-        S, band_integrator = two_orbital_complex_lattice(h_int)
+        S, _ = two_orbital_complex_lattice(h_int)
         for bl in ["up", "dn"]:
             S.Lambda[0][bl] = 1.5 * np.eye(2)
             S.R[0][bl] = u.conj().T
         assert S.solve(tol=1e-10).converged
-        results.append((band_integrator.mu, S.Z[0]["up"]))
+        results.append((S.qp_mu, S.Z[0]["up"]))
     for mu, weight in results[1:]:
         assert mu == pytest.approx(results[0][0], abs=1e-8)
         assert weight == pytest.approx(results[0][1], abs=1e-8)
@@ -997,10 +1013,9 @@ def test_real_rotation_of_the_non_interacting_solution_is_converged(
         h0_k=build_cubic_h0_k(gf_struct=gf_struct),
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(zero(), gf_struct),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=40, n_target=2
-        ),
+        band_integrator=BandKIntegrator(beta=40),
         force_real=force_real,
+        n_target=2,
     )
     for bl, _ in gf_struct:
         S.R[0][bl] = rotation.copy()
@@ -1011,13 +1026,14 @@ def test_real_rotation_of_the_non_interacting_solution_is_converged(
 
 
 def test_force_real_warns_when_discarding_imaginary_parts(one_band: Model) -> None:
-    gf_struct, h0_k, impurity_solver, band_integrator, *_ = one_band
+    gf_struct, h0_k, impurity_solver, band_integrator, *_, n_target = one_band
     S = LatticeSolver(
         h0_k,
         gf_struct,
         impurity_solver,
         band_integrator,
         force_real=True,
+        n_target=n_target,
     )
     S.R[0]["up"] = np.array([[1 + 1e-6j]])
     with pytest.warns(DiscardedImaginaryWarning):
@@ -1074,10 +1090,9 @@ def test_a_completely_full_orbital_leaves_the_other_one_the_one_band_model() -> 
         h0_k=h0_k,
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(h_int, gf_struct),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=40, n_target=3
-        ),
+        band_integrator=BandKIntegrator(beta=40),
         symmetrizers=[symmetrize_blocks],
+        n_target=3,
     )
     for bl, _ in gf_struct:
         S.Lambda[0][bl] = np.diag([0.0, 6.0])
@@ -1092,9 +1107,8 @@ def test_a_completely_full_orbital_leaves_the_other_one_the_one_band_model() -> 
         impurity_solvers=FockitImpuritySolver(
             2 * nc("up", 0) * nc("dn", 0), gf_struct_one
         ),
-        band_integrator=BandKIntegrator(
-            WeightedKPointIntegrator(), beta=40, n_target=1
-        ),
+        band_integrator=BandKIntegrator(beta=40),
+        n_target=1,
     )
     for bl, _ in gf_struct_one:
         one_band.Lambda[0][bl] = np.array([[1.0]])
@@ -1116,13 +1130,16 @@ def test_a_completely_full_orbital_leaves_the_other_one_the_one_band_model() -> 
 def test_density_feedback_does_not_change_the_solution(
     one_band: Model, density_feedback: DensityFeedback | None
 ) -> None:
-    gf_struct, h0_k, impurity_solver, band_integrator, _, _, Z_expected = one_band
+    gf_struct, h0_k, impurity_solver, band_integrator, _, _, Z_expected, n_target = (
+        one_band
+    )
     S = LatticeSolver(
         h0_k,
         gf_struct,
         impurity_solver,
         band_integrator,
         density_feedback=density_feedback,
+        n_target=n_target,
     )
     S.solve(tol=1e-10)
     for bl, _ in gf_struct:
@@ -1131,8 +1148,17 @@ def test_density_feedback_does_not_change_the_solution(
 
 @pytest.mark.parametrize("clip_r", [True, False])
 def test_clipping_r_does_not_change_the_solution(one_band: Model, clip_r: bool) -> None:
-    gf_struct, h0_k, impurity_solver, band_integrator, _, _, Z_expected = one_band
-    S = LatticeSolver(h0_k, gf_struct, impurity_solver, band_integrator, clip_r=clip_r)
+    gf_struct, h0_k, impurity_solver, band_integrator, _, _, Z_expected, n_target = (
+        one_band
+    )
+    S = LatticeSolver(
+        h0_k,
+        gf_struct,
+        impurity_solver,
+        band_integrator,
+        clip_r=clip_r,
+        n_target=n_target,
+    )
     S.solve(tol=1e-10)
     for bl, _ in gf_struct:
         assert S.Z[0][bl] == pytest.approx(Z_expected, abs=1e-8)
@@ -1162,7 +1188,7 @@ def test_ghost_risb_finds_the_saturated_ferromagnet() -> None:
     bath_size = dict.fromkeys(spin_names, B)
 
     def solve(paramagnetic: bool) -> LatticeSolver:
-        band_integrator = BandKIntegrator(WeightedKPointIntegrator(), beta=100)
+        band_integrator = BandKIntegrator(beta=100)
         S = LatticeSolver(
             h0_k=dict.fromkeys(spin_names, h0_k),
             gf_struct=gf_struct,
@@ -1173,8 +1199,8 @@ def test_ghost_risb_finds_the_saturated_ferromagnet() -> None:
             symmetrizers=[symmetrize_blocks] if paramagnetic else (),
             force_real=True,
             bath_size=[bath_size],
+            n_target=n,
         )
-        band_integrator.n_target = n + S.n_ghost_electrons
         for bl, split in [("up", -0.2), ("dn", 0.2)]:
             S.Lambda[0][bl] = S.Lambda[0][bl] + split * np.eye(B)
         S.solve(tol=1e-9)
@@ -1200,7 +1226,7 @@ def test_ghost_risb_finds_the_neel_antiferromagnet() -> None:
     bath_size = dict.fromkeys(spin_names, B)
 
     def solve(paramagnetic: bool) -> LatticeSolver:
-        band_integrator = BandKIntegrator(WeightedKPointIntegrator(), beta=100)
+        band_integrator = BandKIntegrator(beta=100)
         S = LatticeSolver(
             h0_k=dict.fromkeys(spin_names, h0_k),
             gf_struct=[gf_struct] * 2,
@@ -1218,8 +1244,8 @@ def test_ghost_risb_finds_the_neel_antiferromagnet() -> None:
             symmetrizers=[symmetrize_blocks] if paramagnetic else (),
             force_real=True,
             bath_size=[bath_size] * 2,
+            n_target=2,
         )
-        band_integrator.n_target = 2 + S.n_ghost_electrons
         for i, sign in [(0, 1), (1, -1)]:
             for bl, split in [("up", -0.1), ("dn", 0.1)]:
                 S.Lambda[i][bl] = S.Lambda[i][bl] + sign * split * np.eye(B)
@@ -1268,9 +1294,7 @@ def test_ghost_risb_from_a_perturbed_start_reaches_the_solution_of_the_default_s
         impurity_solver = FockitImpuritySolver(
             h_int, gf_struct, diagonal_symmetries={Sz: 0}, bath_size=bath_size
         )
-        band_integrator = BandKIntegrator(
-            WeightedKPointIntegrator(), beta=2000, n_target=1
-        )
+        band_integrator = BandKIntegrator(beta=2000)
         S = LatticeSolver(
             h0_k={bl: bethe_h0_k(2000) * np.eye(n_orb) for bl in spin_names},
             gf_struct=gf_struct,
@@ -1280,8 +1304,8 @@ def test_ghost_risb_from_a_perturbed_start_reaches_the_solution_of_the_default_s
             force_real=True,
             bath_size=[bath_size],
             gauge_fix=gauge_fix,
+            n_target=1,
         )
-        band_integrator.n_target = 1 + S.n_ghost_electrons
         x0 = S.get_x()
         if seed is not None:
             x0 = x0 + 0.05 * np.random.default_rng(seed).standard_normal(x0.shape)
@@ -1316,12 +1340,11 @@ def test_two_site_cell_with_a_cluster_per_site_gives_the_one_site_solution(
                 FockitImpuritySolver(U * nc(gf[0][0], 0) * nc(gf[1][0], 0), gf)
                 for gf in gf_struct
             ],
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=40, n_target=len(gf_struct)
-            ),
+            band_integrator=BandKIntegrator(beta=40),
             projectors=projectors,
             gf_struct_mapping=gf_struct_mapping,
             check_projectors=projectors is not None,
+            n_target=len(gf_struct),
         )
         for i in range(S.n_clusters):
             for bl in S.Lambda[i]:
@@ -1378,11 +1401,10 @@ def test_check_projectors_rejects_only_projectors_that_break_the_assumptions(
             impurity_solvers=[
                 FockitImpuritySolver(nc("up", 0) * nc("dn", 0), gf) for gf in gf_struct
             ],
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=40, n_target=2
-            ),
+            band_integrator=BandKIntegrator(beta=40),
             projectors=[dict.fromkeys(spin_names, P) for P in projectors],
             check_projectors=check,
+            n_target=2,
         )
 
     not_orthonormal_at_one_k = np.broadcast_to(site_a, (n_k, 1, 2)).copy()
@@ -1424,10 +1446,9 @@ def test_orbital_in_no_cluster_keeps_its_band() -> None:
             impurity_solvers=[
                 FockitImpuritySolver(h_ints[i], gf) for i, gf in enumerate(gf_struct)
             ],
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=40, n_target=2
-            ),
+            band_integrator=BandKIntegrator(beta=40),
             projectors=projectors,
+            n_target=2,
         )
         for i in range(S.n_clusters):
             for bl in spin_names:
@@ -1462,11 +1483,10 @@ def test_projectors_that_depend_on_k_give_the_same_solution() -> None:
                 FockitImpuritySolver(4 * nc("up", 0) * nc("dn", 0), gf)
                 for gf in gf_struct
             ],
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=40, n_target=2
-            ),
+            band_integrator=BandKIntegrator(beta=40),
             projectors=[dict.fromkeys(spin_names, P) for P in projectors],
             check_projectors=True,
+            n_target=2,
         )
         for i in range(2):
             for bl in spin_names:
@@ -1510,10 +1530,9 @@ def test_constant_double_counting_is_a_shift_of_the_local_energies() -> None:
             h0_k=h0_k,
             gf_struct=gf_struct,
             impurity_solvers=FockitImpuritySolver(h_int, gf_struct),
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=40, n_target=2
-            ),
+            band_integrator=BandKIntegrator(beta=40),
             double_counting=double_counting if with_hook else None,
+            n_target=2,
         )
         for bl, _ in gf_struct:
             S.Lambda[0][bl] = 1.5 * np.eye(2)
@@ -1549,13 +1568,12 @@ def test_ghost_risb_with_double_counting_restarts_on_its_solution() -> None:
             impurity_solvers=FockitImpuritySolver(
                 h_int, gf_struct, bath_size=bath_size[0]
             ),
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=200, n_target=0.8 + (B - 1)
-            ),
+            band_integrator=BandKIntegrator(beta=200),
             symmetrizers=[symmetrize_blocks],
             force_real=True,
             double_counting=double_counting,
             bath_size=bath_size,
+            n_target=0.8,
         )
 
     S = lattice_solver()
@@ -1576,9 +1594,7 @@ def test_ghost_risb_without_interactions_is_the_non_interacting_solution() -> No
     bath_size = [{bl: B for bl, _ in gf_struct}]
     h0_k = {bl: bethe_h0_k(200) for bl, _ in gf_struct}
     impurity_solver = FockitImpuritySolver(zero(), gf_struct, bath_size=bath_size[0])
-    band_integrator = BandKIntegrator(
-        WeightedKPointIntegrator(), beta=200, n_target=1 + (B - 1)
-    )
+    band_integrator = BandKIntegrator(beta=200)
     S = LatticeSolver(
         h0_k=h0_k,
         gf_struct=gf_struct,
@@ -1587,13 +1603,12 @@ def test_ghost_risb_without_interactions_is_the_non_interacting_solution() -> No
         symmetrizers=[symmetrize_blocks],
         force_real=True,
         bath_size=bath_size,
+        n_target=1,
     )
     S.solve(tol=1e-10)
     assert S.self_consistency_error < 1e-8
-    assert band_integrator.mu is not None
-    quasiparticle_weight = helpers.get_z(
-        S.R[0]["up"], S.Lambda[0]["up"], band_integrator.mu
-    )
+    assert S.qp_mu is not None
+    quasiparticle_weight = helpers.get_z(S.R[0]["up"], S.Lambda[0]["up"], S.qp_mu)
     assert quasiparticle_weight == pytest.approx(np.eye(1), abs=1e-8)
     assert impurity_solver.overlap(nc("up", 0) * nc("dn", 0)) == pytest.approx(
         0.25, abs=1e-8
@@ -1631,9 +1646,7 @@ def test_ghost_risb_gives_the_published_energy_of_the_hubbard_model(
     impurity_solver = FockitImpuritySolver(
         h_int, gf_struct, diagonal_symmetries={Sz: 0}, beta=200, bath_size=bath_size[0]
     )
-    band_integrator = BandKIntegrator(
-        WeightedKPointIntegrator(), beta=200, n_target=1 + (B - 1)
-    )
+    band_integrator = BandKIntegrator(beta=200)
     S = LatticeSolver(
         h0_k=h0_k,
         gf_struct=gf_struct,
@@ -1642,6 +1655,7 @@ def test_ghost_risb_gives_the_published_energy_of_the_hubbard_model(
         symmetrizers=[symmetrize_blocks],
         force_real=True,
         bath_size=bath_size,
+        n_target=1,
     )
     S.solve(tol=1e-9)
     assert S.n_ghost_electrons == pytest.approx(B - 1)
@@ -1657,10 +1671,8 @@ def test_ghost_risb_gives_the_published_energy_of_the_hubbard_model(
     docc = impurity_solver.overlap(nc("up", 0) * nc("dn", 0))
     assert docc == pytest.approx(double_occupancy, abs=1e-3)
     assert kinetic + U * docc == pytest.approx(energy, abs=1e-3)
-    assert band_integrator.mu is not None
-    quasiparticle_weight = helpers.get_z(
-        S.R[0]["up"], S.Lambda[0]["up"], band_integrator.mu
-    )
+    assert S.qp_mu is not None
+    quasiparticle_weight = helpers.get_z(S.R[0]["up"], S.Lambda[0]["up"], S.qp_mu)
     assert quasiparticle_weight == pytest.approx(np.array([[Z]]), abs=1e-2)
 
 
@@ -1692,9 +1704,7 @@ def test_orbitals_with_different_numbers_of_ghosts_give_their_own_solutions() ->
                 )
             return A
 
-        band_integrator = BandKIntegrator(
-            WeightedKPointIntegrator(), beta=200, n_target=len(bath_sizes)
-        )
+        band_integrator = BandKIntegrator(beta=200)
         S = LatticeSolver(
             h0_k={bl: bethe_h0_k(200) for bl, _ in gf_struct},
             gf_struct=gf_struct,
@@ -1703,16 +1713,14 @@ def test_orbitals_with_different_numbers_of_ghosts_give_their_own_solutions() ->
             symmetrizers=[paramagnetic],
             force_real=True,
             bath_size=[bath_size],
+            n_target=len(bath_sizes),
         )
-        band_integrator.n_target = len(bath_sizes) + S.n_ghost_electrons
         S.solve(tol=1e-10)
         assert S.self_consistency_error < 1e-8
-        assert band_integrator.mu is not None
+        assert S.qp_mu is not None
         solution = {}
         for o in bath_sizes:
-            Z = helpers.get_z(
-                S.R[0]["up" + o], S.Lambda[0]["up" + o], band_integrator.mu
-            )
+            Z = helpers.get_z(S.R[0]["up" + o], S.Lambda[0]["up" + o], S.qp_mu)
             docc = impurity_solver.overlap(nc("up" + o, 0) * nc("dn" + o, 0))
             solution[o] = (float(Z[0, 0].real), float(np.real(docc)))
         return solution
@@ -1733,25 +1741,24 @@ def test_a_cluster_with_an_odd_number_of_ghosts_is_rejected() -> None:
             h0_k={bl: bethe_h0_k(10) for bl, _ in gf_struct},
             gf_struct=gf_struct,
             impurity_solvers=FockitImpuritySolver(zero(), gf_struct),
-            band_integrator=BandKIntegrator(
-                WeightedKPointIntegrator(), beta=10, n_target=1
-            ),
+            band_integrator=BandKIntegrator(beta=10),
             bath_size=[bath_size],
+            n_target=1,
         )
 
 
 def _energy(S: LatticeSolver) -> float:
     # Band energy of the quasiparticles plus the local energy of each impurity
-    result = S.band_integration_result
-    assert result is not None
     density_k = helpers.get_density_matrix_k(
         R_full=S.R_full,
         density_qp_k=S.density_qp_k,
         rho_c=S.rho_c,
         projectors=S.projectors,
-        weights=result.weights,
+        weights=S.band_integrator.weights,
     )
-    band = helpers.get_band_energy(S.h0_kin_k, density_k, weights=result.weights)
+    band = helpers.get_band_energy(
+        S.h0_kin_k, density_k, weights=S.band_integrator.weights
+    )
     local = 0.0
     for solver in S.impurity_solvers:
         assert isinstance(solver, FockitImpuritySolver)

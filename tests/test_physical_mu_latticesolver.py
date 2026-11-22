@@ -12,7 +12,7 @@ from risb import LatticeSolver, PhysicalMuLatticeSolver
 from risb.helpers_fockit import h_int_kanamori
 from risb.impurity_solvers import FockitImpuritySolver
 from risb.impurity_solvers.fockit import ChargePredictor, charge_susceptibility
-from risb.kintegration import BandKIntegrator, WeightedKPointIntegrator
+from risb.kintegration import BandKIntegrator
 from risb.stabilization import MuNewtonStep, MuSecantStep
 
 SPINS = ["up", "dn"]
@@ -29,7 +29,7 @@ def hubbard(
         impurity_solvers=FockitImpuritySolver(
             U * nc("up", 0) * nc("dn", 0), gf_struct, bath_size=bath_size
         ),
-        band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=100),
+        band_integrator=BandKIntegrator(beta=100),
         symmetrizers=[symmetrize_blocks],
         force_real=True,
         bath_size=[bath_size],
@@ -41,8 +41,8 @@ def hubbard(
 def band_mu_hubbard(U: float, B: int, n_target: float) -> LatticeSolver:
     gf_struct = [(bl, 1) for bl in SPINS]
     bath_size = dict.fromkeys(SPINS, B)
-    band_integrator = BandKIntegrator(WeightedKPointIntegrator(), beta=100)
-    S = LatticeSolver(
+    band_integrator = BandKIntegrator(beta=100)
+    return LatticeSolver(
         h0_k=dict.fromkeys(SPINS, bethe_h0_k(400)),
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(
@@ -52,9 +52,8 @@ def band_mu_hubbard(U: float, B: int, n_target: float) -> LatticeSolver:
         symmetrizers=[symmetrize_blocks],
         force_real=True,
         bath_size=[bath_size],
+        n_target=n_target,
     )
-    band_integrator.n_target = n_target + S.n_ghost_electrons
-    return S
 
 
 @pytest.mark.parametrize("B", [1, 3])
@@ -126,22 +125,25 @@ def test_uncorrelated_ligand_shares_the_mu_of_the_metal() -> None:
         }
 
     S = PhysicalMuLatticeSolver(
-        band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=100),
+        band_integrator=BandKIntegrator(beta=100),
         n_target=n_target,
         **common(),  # type: ignore[arg-type]
     )
     assert S.solve(tol=1e-9, maxiter=300).converged
     assert S.n_electrons == pytest.approx(n_target, abs=1e-8)
 
-    band_integrator = BandKIntegrator(WeightedKPointIntegrator(), beta=100)
-    expected = LatticeSolver(band_integrator=band_integrator, **common())  # type: ignore[arg-type]
-    band_integrator.n_target = n_target + expected.n_ghost_electrons
+    band_integrator = BandKIntegrator(beta=100)
+    expected = LatticeSolver(
+        band_integrator=band_integrator,
+        n_target=n_target,
+        **common(),  # type: ignore[arg-type]
+    )
     expected.R = deepcopy(S.R)
     expected.Lambda = deepcopy(S.Lambda)
     result = expected.solve(tol=1e-9)
     assert result.converged
     assert result.cycles <= 2
-    assert band_integrator.mu == pytest.approx(S.mu, abs=1e-8)
+    assert expected.qp_mu == pytest.approx(S.mu, abs=1e-8)
     for bl in SPINS:
         assert np.trace(S.rho_c[0][bl]).real == pytest.approx(
             np.trace(expected.rho_c[0][bl]).real, abs=1e-6
@@ -178,7 +180,7 @@ def test_mu_steps_and_refits_reach_the_solution_of_the_unit_step() -> None:
             h0_k=dict.fromkeys(SPINS, h0_k),
             gf_struct=gf_struct,
             impurity_solvers=solver,
-            band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=100),
+            band_integrator=BandKIntegrator(beta=100),
             projectors=[dict.fromkeys(SPINS, np.eye(2)[:1])],
             symmetrizers=[symmetrize_blocks],
             force_real=True,
@@ -239,7 +241,7 @@ def test_mu_refit_with_double_counting_reaches_the_solution_without_it() -> None
             impurity_solvers=FockitImpuritySolver(
                 U * nc("up", 0) * nc("dn", 0), gf_struct, bath_size=bath_size
             ),
-            band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=200),
+            band_integrator=BandKIntegrator(beta=200),
             symmetrizers=[symmetrize_blocks],
             force_real=True,
             double_counting=lambda _i, rho: {"up": U * rho["dn"], "dn": U * rho["up"]},
@@ -283,7 +285,7 @@ def test_physical_mu_finds_the_neel_antiferromagnet() -> None:
             )
             for _ in range(2)
         ],
-        band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=100),
+        band_integrator=BandKIntegrator(beta=100),
         projectors=[
             dict.fromkeys(SPINS, np.eye(2)[:1]),
             dict.fromkeys(SPINS, np.eye(2)[1:]),
@@ -320,7 +322,7 @@ def test_three_orbital_kanamori_is_a_paramagnetic_mott_insulator() -> None:
         h0_k=build_cubic_h0_k(gf_struct=gf_struct, nkx=10, spatial_dim=3),
         gf_struct=gf_struct,
         impurity_solvers=FockitImpuritySolver(h_int, gf_struct),
-        band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=40),
+        band_integrator=BandKIntegrator(beta=40),
         symmetrizers=[symmetrize_blocks],
         n_target=n_orb,
     )
@@ -358,7 +360,7 @@ def test_decoupled_ghosts_of_a_metal_on_ligands_converge() -> None:
         impurity_solvers=FockitImpuritySolver(
             h_int, gf_struct, diagonal_symmetries={sz: 0}, bath_size=bath_size
         ),
-        band_integrator=BandKIntegrator(WeightedKPointIntegrator(), beta=100),
+        band_integrator=BandKIntegrator(beta=100),
         projectors=[dict.fromkeys(SPINS, np.eye(4)[:2])],
         symmetrizers=[symmetrize_blocks],
         force_real=True,

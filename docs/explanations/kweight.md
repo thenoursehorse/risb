@@ -29,17 +29,19 @@ irreducible mesh they include the symmetry multiplicities. They contain no
 occupation factors. The combined weights $W_{kn} = w_k f_{kn}$ depend on both
 k-point and band.
 
-`BandKIntegrationResult.occupations` stores $f_{kn}$, and `weights` stores $w_k$.
+`BandKIntegrator.occupations` returns $f_{kn}$, and
+`BandKIntegrator.kpoint_weights` returns $w_k$.
 `LatticeSolver.weighted_occupations_qp` stores their product $W_{kn}$.
 Gaussian and Methfessel-Paxton smearing replace the Fermi-Dirac function with
 the corresponding occupation function.
 
-`BandKIntegrator` diagonalizes the Hamiltonian, calculates occupations and,
-at fixed filling, solves for the chemical potential. Its `kpoint_integrator`
-performs the Brillouin-zone average: `WeightedKPointIntegrator` uses a supplied
-mesh, while `AutoBZIntegrator` chooses integration points.
+`BandKIntegrator` diagonalizes the Hamiltonian on the mesh, calculates
+occupations and, at fixed filling, solves for the chemical potential.
+`Bands.to_orbital_basis` turns the occupations into $n^{\mathrm{qp}}_k$, and
+`BandKIntegrator.integrate` takes the average over the mesh with the weights
+$w_k$.
 
-`TemperatureExtrapolatedBandKIntegrator` extrapolates the finite-temperature
-integrals. On a supplied mesh, the returned occupations and density matrices
-use the same extrapolation coefficients. They cannot in general be recovered
-by evaluating a Fermi function at the extrapolated chemical potential.
+`extrapolate_band_integrals` extrapolates the finite-temperature integrals.
+The returned occupations use the same extrapolation coefficients as the
+integrals. They cannot in general be recovered by evaluating a Fermi function
+at the extrapolated chemical potential.

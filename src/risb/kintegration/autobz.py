@@ -3,7 +3,8 @@
 import atexit
 import json
 import subprocess
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -12,13 +13,32 @@ from numpy.typing import NDArray
 
 from risb.diagnostics.output import DiagnosticObserver, stage
 
-from .integrators import KIntegrand, KIntegrationResult
+type KPoints = NDArray[np.float64]
+type KIntegrand = Callable[
+    [NDArray[np.float64]], Mapping[Hashable, NDArray[np.inexact]]
+]
 
 # TODO: For CSC, accept a DFT k-point mesh separately from AutoBZ's nodes.
 # In the band layer, evaluate density matrices on that mesh using the same mu
 # as the integrals. For temperature extrapolation, do this at each beta and
 # combine them with the same Richardson coefficients. Preserve DFT ordering
 # and weights, and check convergence of the density used for the charge update.
+
+# TODO: let the lattice solvers use AutoBZ. They need the bands at the k-points
+# that AutoBZ chooses, but BandKIntegrator works only on a fixed mesh.
+
+
+@dataclass
+class KIntegrationResult:
+    """Results of a Brillouin-zone integral.
+
+    quadrature_error is None when the method provides no error estimate.
+    """
+
+    values: dict[Hashable, NDArray[np.inexact]]
+    quadrature_error: float | None = None
+    converged: bool = True
+    n_evaluations: int = 0
 
 
 class AutoBZIntegrator:
