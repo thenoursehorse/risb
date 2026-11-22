@@ -12,6 +12,10 @@ from risb.types import BlockMatrix, BlockMatrixLike, BlockRealArray, SmearFuncti
 
 from .smearing import fermi_function, hole_function
 
+# For levels closer than this times 1/beta, (f_m - f_n) / (e_m - e_n) loses
+# precision, and f' at their midpoint is used instead
+_CLOSE_LEVELS = 1e-4
+
 
 @dataclass(frozen=True)
 class Bands:
@@ -214,6 +218,52 @@ class BandKIntegrator:
         return {
             block: hole(e - mu, beta, dmu) for block, e in bands.eigenvalues.items()
         }
+
+    def occupation_divided_differences(
+        self, bands: Bands, mu: float, dmu: float = 0.0, *, beta: float | None = None
+    ) -> BlockRealArray:
+        """
+        Return ``(f_m - f_n) / (e_m - e_n)`` for each pair of bands at each k-point.
+
+        ``f_n`` is the occupation of the band of energy ``e_n``, as in
+        :meth:`occupations`. For ``m = n``, and for bands closer than
+        ``1e-4 / beta``, it is ``f'`` at their midpoint, which is zero at
+        ``beta = inf``.
+
+        Parameters
+        ----------
+        bands, mu, dmu, beta
+            As in :meth:`occupations`.
+
+        Returns
+        -------
+        risb.types.BlockRealArray
+            Indexed as k, band, band.
+
+        """
+        beta = self.beta if beta is None else beta
+        step = _CLOSE_LEVELS / beta
+        differences: BlockRealArray = {}
+        for block, eigenvalues in bands.eigenvalues.items():
+            energies = eigenvalues - mu
+            occupations = self.smearing(energies, beta, dmu)
+            gaps = energies[:, :, None] - energies[:, None, :]
+            close = np.abs(gaps) <= step
+            ratio = np.divide(
+                occupations[:, :, None] - occupations[:, None, :],
+                gaps,
+                out=np.zeros_like(gaps),
+                where=~close,
+            )
+            if np.isfinite(beta):
+                kpoint, row, column = np.nonzero(close)
+                midpoints = (energies[kpoint, row] + energies[kpoint, column]) / 2
+                ratio[close] = (
+                    self.smearing(midpoints + step, beta, dmu)
+                    - self.smearing(midpoints - step, beta, dmu)
+                ) / (2 * step)
+            differences[block] = ratio
+        return differences
 
     def electron_count(
         self, bands: Bands, mu: float, dmu: float = 0.0, *, beta: float | None = None

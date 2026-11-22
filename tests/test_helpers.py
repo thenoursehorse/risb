@@ -19,8 +19,13 @@ from test_common import (
 from risb import LatticeSolver, helpers
 from risb.helpers_fockit import h_int_kanamori
 from risb.impurity_solvers import FockitImpuritySolver
-from risb.kintegration import BandKIntegrator
-from risb.types import BlockMatrix
+from risb.kintegration import (
+    BandKIntegrator,
+    fermi_function,
+    gaussian_function,
+    methfessel_paxton_function,
+)
+from risb.types import BlockMatrix, SmearFunction
 
 # FIXME finish helpers: lambda, r, f1, f2
 
@@ -95,6 +100,50 @@ def test_outside_filling_is_the_density_of_the_orbital_in_no_cluster() -> None:
             {"up": U_k}, {"up": occupations}, cluster_projector
         )
         assert filling == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "smearing", [fermi_function, gaussian_function, methfessel_paxton_function]
+)
+def test_outside_filling_slope_is_the_derivative_of_the_outside_filling(
+    smearing: SmearFunction,
+) -> None:
+    # Two copies of a band of three orbitals, so that every level is doubly
+    # degenerate, and a projector of rank two onto the clusters
+    n_k, mu = 20, 0.3
+    rng = np.random.default_rng(3)
+    h = rng.normal(size=(n_k, 3, 3)) + 1j * rng.normal(size=(n_k, 3, 3))
+    hamiltonian = np.kron(np.eye(2), h + h.conj().swapaxes(-1, -2))
+    rows = np.linalg.qr(rng.normal(size=(6, 2)) + 1j * rng.normal(size=(6, 2)))[0]
+    cluster_projector = {"up": rows @ rows.conj().T}
+    integrator = BandKIntegrator(smearing=smearing, beta=10)
+
+    def outside_filling(shift: float) -> float:
+        # The levels of the clusters move with the chemical potential
+        bands = integrator.diagonalize(
+            {"up": hamiltonian + shift * cluster_projector["up"]}
+        )
+        occupations = integrator.occupations(bands, mu + shift)
+        return float(
+            integrator.integrate(
+                helpers.get_outside_filling_k(
+                    bands.eigenvectors, occupations, cluster_projector
+                )
+            )
+        )
+
+    bands = integrator.diagonalize({"up": hamiltonian})
+    slope = integrator.integrate(
+        helpers.get_outside_filling_slope_k(
+            bands.eigenvectors,
+            integrator.occupation_divided_differences(bands, mu),
+            cluster_projector,
+        )
+    )
+    step = 1e-5
+    assert slope == pytest.approx(
+        (outside_filling(step) - outside_filling(-step)) / (2 * step), rel=1e-6
+    )
 
 
 def test_get_d() -> None:

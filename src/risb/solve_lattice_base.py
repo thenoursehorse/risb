@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from copy import deepcopy
+from functools import cache, lru_cache
 from typing import TypeIs, cast
 
 import numpy as np
@@ -55,8 +56,6 @@ from risb.types import (
 _GHOST_WEIGHT = 0.18
 _DEFAULT_MU_STEP = MuUnitStep()
 _DEFAULT_REFIT_STEP = MuNewtonStep(min_slope=1e-3)
-# Step of mu for the slope of the filling of the bands
-_SLOPE_DMU = 1e-4
 # A quasiparticle is full or empty when n (1 - n) is below this
 _FULL_EMPTY_TOL = 1e-10
 
@@ -466,9 +465,11 @@ class BaseLatticeSolver(ABC):
         self._impurity_charge_predictors: (
             list[ImpurityChargePredictor | None] | None
         ) = None
-        # Change of the filling of the orbitals in no cluster made by the
-        # prediction and refits of this cycle
-        self._outside_filling_change = 0.0
+        # Filling of the orbitals in no cluster and its derivative, as
+        # functions of mu within the cycle. Set by update_bands when there is
+        # a mu
+        self._outside_filling: Callable[[float], float]
+        self._outside_filling_slope: Callable[[float], float]
         # Chemical potential and filling of each impurity solution in this cycle
         self._history: list[tuple[float, float]] = []
         self._mu_from_bands = False
@@ -861,6 +862,10 @@ class BaseLatticeSolver(ABC):
             hole_rho_k = bands.to_orbital_basis(holes)
             self.qp_mu = mu + dmu
             self.qp_filling = integrator.electron_count(bands, mu, dmu, beta=self.beta)
+            if self.mu is not None:
+                self._outside_filling, self._outside_filling_slope = (
+                    self._outside_filling_of_bands(h_qp, bands, mu, dmu)
+                )
             self.eigenvalues_qp = bands.eigenvalues
             self.eigenvectors_qp = bands.eigenvectors
             self.density_qp_k = rho_k
@@ -1017,7 +1022,6 @@ class BaseLatticeSolver(ABC):
                 self.update_bath()
             with self._stage("impurities"):
                 rho_c = deepcopy(self.rho_c)
-                self._outside_filling_change = 0.0
                 self._predict_mu()
                 self.solve_impurities()
                 self._refit_mu(rho_c)
@@ -1203,9 +1207,17 @@ class BaseLatticeSolver(ABC):
         potential of the last refit of the impurities.
         """
         assert self.qp_filling is not None
+        # The bands were filled at qp_mu; the prediction and refits of mu
+        # since then change the filling of the orbitals in no cluster
+        outside_change = 0.0
+        if self.mu is not None and self.mu != self.qp_mu:
+            assert self.qp_mu is not None
+            outside_change = self._outside_filling(self.mu) - self._outside_filling(
+                self.qp_mu
+            )
         return float(
             self.qp_filling
-            + self._outside_filling_change
+            + outside_change
             + sum(
                 np.trace(self.rho_c[i][bl]).real - np.trace(self.rho_qp[i][bl]).real
                 for i in range(self.n_clusters)
@@ -1269,7 +1281,8 @@ class BaseLatticeSolver(ABC):
             predictors[self._copies[i][0] if i in self._copies else i]
             for i in range(self.n_clusters)
         ]
-        outside = self._outside_filling()
+        assert self.mu is not None
+        mu = self.mu
 
         def impurity_filling(dmu: float) -> float:
             return sum(
@@ -1278,11 +1291,9 @@ class BaseLatticeSolver(ABC):
             )
 
         def filling(dmu: float) -> float:
-            return outside(dmu) + impurity_filling(dmu)
+            return self._outside_filling(mu + dmu) + impurity_filling(dmu)
 
-        outside_at_cycle_mu = outside(0.0)
-        dmu, outside_at_dmu = 0.0, outside_at_cycle_mu
-        n = outside_at_cycle_mu + impurity_filling(0.0)
+        dmu, n = 0.0, filling(0.0)
         largest_step = self._energy_scale()
         if (
             abs(n - self.n_target) > self.max_filling_error
@@ -1293,10 +1304,8 @@ class BaseLatticeSolver(ABC):
             dmu = brentq(
                 lambda x: filling(x) - self.n_target, -largest_step, largest_step
             )
-            outside_at_dmu = outside(dmu)
-            n = outside_at_dmu + impurity_filling(dmu)
+            n = filling(dmu)
         self._move_mu(dmu)
-        self._outside_filling_change = outside_at_dmu - outside_at_cycle_mu
         self._emit(
             "filling.predicted",
             iteration=self.iteration + 1,
@@ -1316,9 +1325,6 @@ class BaseLatticeSolver(ABC):
         self._history = [(self.mu, self.n_electrons)]
         if self.max_filling_error is None:
             return
-        outside_at_cycle_mu = (
-            self._outside_filling()(0.0) - self._outside_filling_change
-        )
         largest_step = self._energy_scale()
         # Highest mu with too few electrons and lowest mu with too many
         below, above = -np.inf, np.inf
@@ -1340,9 +1346,6 @@ class BaseLatticeSolver(ABC):
             self._move_mu(mu - self.mu)
             self.rho_c = deepcopy(rho_c)
             self.solve_impurities()
-            self._outside_filling_change = (
-                self._outside_filling()(0.0) - outside_at_cycle_mu
-            )
             self._history.append((mu, self.n_electrons))
 
     def _move_mu(self, dmu: float) -> None:
@@ -1358,28 +1361,18 @@ class BaseLatticeSolver(ABC):
         # dn_electrons/dmu at the R of the cycle for a step of mu that moves
         # Lambda with it: the bands of the orbitals in no cluster, and the
         # impurities given
-        outside = self._outside_filling()
-        bands = (outside(_SLOPE_DMU) - outside(0.0)) / _SLOPE_DMU
-        return bands + self._impurity_filling_slope(
+        assert self.mu is not None
+        return self._outside_filling_slope(self.mu) + self._impurity_filling_slope(
             self._impurity_charge_susceptibility
         )
 
-    def _outside_filling(self) -> Callable[[float], float]:
-        # Electrons in the bands of the orbitals in no cluster, as a function
-        # of the change dmu of mu and Lambda
-        assert self.mu is not None
-        mu, integrator = self.mu, self.band_integrator
-        R, Lambda = helpers.upfold_r_lambda(
-            self.R,
-            self.Lambda,
-            self.h0_kin_k,
-            self._projectors_qp,
-            self.gf_struct_mapping,
-        )
-        h_qp = {
-            bl: helpers.get_h_qp(R[bl], Lambda[bl], h0)
-            for bl, h0 in self.h0_kin_k.items()
-        }
+    def _outside_filling_of_bands(
+        self, h_qp: BlockMatrix, bands: Bands, mu: float, dmu: float
+    ) -> tuple[Callable[[float], float], Callable[[float], float]]:
+        # Filling of the orbitals in no cluster and its derivative, as
+        # functions of mu. Lambda moves with mu from mu + dmu, where
+        # update_bands filled the bands of h_qp
+        integrator, beta = self.band_integrator, self.beta
         identities = [
             {bl: np.eye(L.shape[0]) for bl, L in Lambda_i.items()}
             for Lambda_i in self.Lambda
@@ -1387,16 +1380,43 @@ class BaseLatticeSolver(ABC):
         C = helpers.upfold(
             identities, self.h0_kin_k, self._projectors_qp, self.gf_struct_mapping
         )
+        if all(np.allclose(C_bl, np.eye(C_bl.shape[-1])) for C_bl in C.values()):
+            # Every orbital is in a cluster
+            return lambda _mu: 0.0, lambda _mu: 0.0
 
-        def filling(dmu: float) -> float:
-            bands = integrator.diagonalize(
-                {bl: h + dmu * C[bl] for bl, h in h_qp.items()}
+        # Keep only the last shifted bands: each takes as much memory as h_qp
+        @lru_cache(maxsize=1)
+        def shifted_bands(shift: float) -> Bands:
+            return integrator.diagonalize(
+                {bl: h + shift * C[bl] for bl, h in h_qp.items()}
             )
-            occupations = integrator.occupations(bands, mu, dmu, beta=self.beta)
-            outside = helpers.get_outside_filling_k(bands.eigenvectors, occupations, C)
+
+        def bands_at(shift: float) -> Bands:
+            return bands if shift == 0 else shifted_bands(shift)
+
+        @cache
+        def filling(new_mu: float) -> float:
+            shift = new_mu - (mu + dmu)
+            shifted = bands_at(shift)
+            occupations = integrator.occupations(shifted, mu, dmu + shift, beta=beta)
+            outside = helpers.get_outside_filling_k(
+                shifted.eigenvectors, occupations, C
+            )
             return float(integrator.integrate(outside))
 
-        return filling
+        @cache
+        def slope(new_mu: float) -> float:
+            shift = new_mu - (mu + dmu)
+            shifted = bands_at(shift)
+            differences = integrator.occupation_divided_differences(
+                shifted, mu, dmu + shift, beta=beta
+            )
+            outside = helpers.get_outside_filling_slope_k(
+                shifted.eigenvectors, differences, C
+            )
+            return float(integrator.integrate(outside))
+
+        return filling, slope
 
     def _band_mu(self, n_target: float) -> float:
         # The chemical potential at which the quasiparticle bands have the

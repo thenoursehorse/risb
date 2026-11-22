@@ -2485,6 +2485,53 @@ def get_outside_filling_k(
     return filling
 
 
+def get_outside_filling_slope_k(
+    eigenvectors: BlockMatrixLike,
+    occupation_differences: Mapping[str, NDArray[np.float64]],
+    cluster_projector: BlockMatrixLike,
+) -> NDArray[np.float64]:
+    r"""
+    Return the derivative of :func:`get_outside_filling_k` at each k-point when the levels of the clusters move with the chemical potential.
+
+    The bands are those of :math:`H(k) + s C` filled up to :math:`\mu + s`,
+    and the derivative is at :math:`s = 0`. Relative to the chemical
+    potential, only the orbitals in no cluster move.
+
+    Parameters
+    ----------
+    eigenvectors : risb.types.BlockMatrixLike
+        Eigenvectors :math:`v_n(k)` of :math:`H(k)`, indexed as k, orbital,
+        band.
+    occupation_differences : mapping of str to numpy.ndarray
+        :math:`\Delta_{mn}(k) = (f_m - f_n) / (\epsilon_m - \epsilon_n)`, with
+        :math:`f'(\epsilon_n)` for :math:`m = n`, from
+        :meth:`~risb.kintegration.BandKIntegrator.occupation_divided_differences`,
+        indexed as k, band, band.
+    cluster_projector : risb.types.BlockMatrixLike
+        As in :func:`get_outside_filling_k`.
+
+    Returns
+    -------
+    numpy.ndarray
+        :math:`-\sum_{\mathrm{blocks}} \sum_{mn} |W_{mn}(k)|^2 \Delta_{mn}(k)`,
+        with :math:`W_{mn} = v_m^\dagger (1 - C) v_n`, indexed as k.
+
+    Notes
+    -----
+    This is the Daleckii-Krein formula for the derivative of
+    :math:`\mathrm{Tr}[(1 - C) f(H - \mu - s (1 - C))]`.
+
+    """
+    slope = np.zeros(next(iter(occupation_differences.values())).shape[0])
+    for bl, V in eigenvectors.items():
+        V_dag = V.conj().swapaxes(-1, -2)
+        W = np.eye(V.shape[-1]) - V_dag @ (cluster_projector[bl] @ V)
+        slope = slope - np.einsum(
+            "kmn,kmn->k", np.abs(W) ** 2, occupation_differences[bl]
+        )
+    return slope
+
+
 def get_rayleigh_ritz_impurity_charge(
     inner_products: NDArray[np.inexact],
     h_imp_elements: NDArray[np.inexact],
