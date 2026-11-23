@@ -9,8 +9,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from fockit.algebra import nc, zero
 from numpy.typing import NDArray
 
+from risb.impurity_solvers import FockitImpuritySolver
 from risb.types import BlockMatrix, GfStruct
 
 # FockitThermalImpuritySolver with every state of a weight above 1e-14
@@ -18,6 +20,12 @@ from risb.types import BlockMatrix, GfStruct
 EXACT_THERMAL: dict[str, Any] = {"method": "lowest-scan", "eta": 14 * np.log(10)}
 
 PRINT_SIZE = "from mpi4py import MPI; print(MPI.COMM_WORLD.Get_size())"
+
+# Spins, blocks, bath and filling of metal_on_ligand and impurity_solver
+SPINS = ["up", "dn"]
+GF_STRUCT = [(bl, 1) for bl in SPINS]
+BATH_SIZE = dict.fromkeys(SPINS, 3)
+N_TARGET = 2.8
 
 
 def assert_passes_on_two_ranks(path: Path) -> None:
@@ -169,3 +177,40 @@ def bethe_h0_k(n_k: int) -> NDArray[np.float64]:
     cdf = 0.5 + (energies * np.sqrt(1 - energies**2) + np.arcsin(energies)) / np.pi
     steps = (np.arange(n_k) + 0.5) / n_k
     return np.interp(steps, cdf, energies)[:, None, None]
+
+
+def metal_on_ligand(U: float) -> tuple[dict[str, object], NDArray[np.float64]]:
+    # One metal orbital with three quasiparticles, hybridized with an
+    # uncorrelated ligand orbital. The semicircular density of states comes
+    # from the weights of an odd number of levels at equal steps, and the
+    # orbitals are rotated by a different angle at each k
+    energies = np.linspace(-1, 1, 203)[1:-1]
+    e = energies[:, None, None]
+    h0 = np.block([[0.5 * e, 0.5 + 0 * e], [0.5 + 0 * e, (U / 2 - 0.5) + e]])
+    rotations = np.array(
+        [
+            [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+            for angle in np.linspace(0, np.pi, len(energies))
+        ]
+    )
+    rotations_T = rotations.transpose(0, 2, 1)
+    model = {
+        "h0_k": dict.fromkeys(SPINS, rotations @ h0 @ rotations_T),
+        "gf_struct": GF_STRUCT,
+        "projectors": [dict.fromkeys(SPINS, np.eye(2)[:1] @ rotations_T)],
+        "symmetrizers": [symmetrize_blocks],
+        "force_real": True,
+        "bath_size": [BATH_SIZE],
+    }
+    return model, np.sqrt(1 - energies**2)
+
+
+def impurity_solver(U: float) -> FockitImpuritySolver:
+    sz = nc("up", 0) - nc("dn", 0)
+    sz += sum((nc("bath_up", a) - nc("bath_dn", a) for a in range(3)), zero())
+    return FockitImpuritySolver(
+        U * nc("up", 0) * nc("dn", 0),
+        GF_STRUCT,
+        diagonal_symmetries={sz: 0},
+        bath_size=BATH_SIZE,
+    )

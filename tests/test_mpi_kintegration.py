@@ -5,13 +5,21 @@ from functools import partial
 
 import numpy as np
 import pytest
-from fockit.algebra import nc, zero
+from fockit.algebra import nc
 from numpy.typing import NDArray
-from test_common import EXACT_THERMAL, symmetrize_blocks
+from test_common import (
+    BATH_SIZE,
+    EXACT_THERMAL,
+    GF_STRUCT,
+    N_TARGET,
+    SPINS,
+    impurity_solver,
+    metal_on_ligand,
+)
 
 from risb import LatticeSolver, PhysicalMuLatticeSolver, ThermalLatticeSolver, helpers
 from risb.helpers_mpi import Comm, contiguous_slice
-from risb.impurity_solvers import FockitImpuritySolver, FockitThermalImpuritySolver
+from risb.impurity_solvers import FockitThermalImpuritySolver
 from risb.impurity_solvers.fockit import ChargePredictor, charge_susceptibility
 from risb.kintegration import BandKIntegrator
 from risb.solve_lattice_base import BaseLatticeSolver
@@ -21,48 +29,6 @@ try:
 except (ImportError, RuntimeError) as error:
     # Without mpi4py, or without an MPI library for it to load
     pytest.skip(str(error), allow_module_level=True)
-
-SPINS = ["up", "dn"]
-GF_STRUCT = [(bl, 1) for bl in SPINS]
-BATH_SIZE = dict.fromkeys(SPINS, 3)
-N_TARGET = 2.8
-
-
-def metal_on_ligand(U: float) -> tuple[dict[str, object], NDArray[np.float64]]:
-    # One metal orbital with three quasiparticles, hybridized with an
-    # uncorrelated ligand orbital. The semicircular density of states comes
-    # from the weights of an odd number of levels at equal steps, and the
-    # orbitals are rotated by a different angle at each k
-    energies = np.linspace(-1, 1, 203)[1:-1]
-    e = energies[:, None, None]
-    h0 = np.block([[0.5 * e, 0.5 + 0 * e], [0.5 + 0 * e, (U / 2 - 0.5) + e]])
-    rotations = np.array(
-        [
-            [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
-            for angle in np.linspace(0, np.pi, len(energies))
-        ]
-    )
-    rotations_T = rotations.transpose(0, 2, 1)
-    model = {
-        "h0_k": dict.fromkeys(SPINS, rotations @ h0 @ rotations_T),
-        "gf_struct": GF_STRUCT,
-        "projectors": [dict.fromkeys(SPINS, np.eye(2)[:1] @ rotations_T)],
-        "symmetrizers": [symmetrize_blocks],
-        "force_real": True,
-        "bath_size": [BATH_SIZE],
-    }
-    return model, np.sqrt(1 - energies**2)
-
-
-def impurity_solver(U: float) -> FockitImpuritySolver:
-    sz = nc("up", 0) - nc("dn", 0)
-    sz += sum((nc("bath_up", a) - nc("bath_dn", a) for a in range(3)), zero())
-    return FockitImpuritySolver(
-        U * nc("up", 0) * nc("dn", 0),
-        GF_STRUCT,
-        diagonal_symmetries={sz: 0},
-        bath_size=BATH_SIZE,
-    )
 
 
 def assert_same_z(S: BaseLatticeSolver, expected: BaseLatticeSolver) -> None:

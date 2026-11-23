@@ -6,7 +6,14 @@ from functools import partial
 import numpy as np
 import pytest
 from fockit.algebra import nc, zero
-from test_common import bethe_h0_k, build_cubic_h0_k, symmetrize_blocks
+from test_common import (
+    N_TARGET,
+    bethe_h0_k,
+    build_cubic_h0_k,
+    impurity_solver,
+    metal_on_ligand,
+    symmetrize_blocks,
+)
 
 from risb import LatticeSolver, PhysicalMuLatticeSolver
 from risb.helpers_fockit import h_int_kanamori
@@ -225,6 +232,27 @@ def test_mu_steps_and_refits_reach_the_solution_of_the_unit_step() -> None:
             assert np.linalg.eigvalsh(S.Z[0][bl]) == pytest.approx(
                 np.linalg.eigvalsh(expected.Z[0][bl]), abs=1e-6
             )
+
+
+def test_charge_predictor_keeps_the_filling_near_the_target_without_refits() -> None:
+    # Without refits only the predicted mu sets the filling of each cycle. The
+    # first cycle has no prediction, and the second only the states of one solve
+    U = 6.0
+    model, weights = metal_on_ligand(U)
+    solver = impurity_solver(U)
+    S = PhysicalMuLatticeSolver(
+        impurity_solvers=solver,
+        band_integrator=BandKIntegrator(weights, beta=100),
+        n_target=N_TARGET,
+        max_filling_error=1e-4,
+        max_mu_refits=0,
+        impurity_charge_predictor=[ChargePredictor(solver)],
+        **model,  # type: ignore[arg-type]
+    )
+    fillings: list[float] = []
+    callbacks = [*S.default_callbacks(), lambda *_: fillings.append(S.n_electrons)]
+    assert S.solve(tol=1e-10, maxiter=300, callbacks=callbacks).converged
+    assert fillings[2:] == pytest.approx([N_TARGET] * (len(fillings) - 2), abs=1e-3)
 
 
 def test_mu_refit_with_double_counting_reaches_the_solution_without_it() -> None:
