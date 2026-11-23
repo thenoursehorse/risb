@@ -32,6 +32,7 @@ from scipy.optimize import brentq
 from risb import helpers
 from risb.diagnostics import DiagnosticObserver
 from risb.diagnostics.output import stage
+from risb.helpers_mpi import Comm, SerialComm, contiguous_slice
 from risb.impurity_solvers.dummy import DummyImpuritySolver
 from risb.kintegration import BandKIntegrator, Bands
 from risb.optimize import DIIS, NewtonSolver, ScipyRoot, SolveResult, solve_fixed_point
@@ -170,6 +171,14 @@ class BaseLatticeSolver(ABC):
         :func:`risb.stabilization.clip_singular_values`. Default is True.
     diagnostics : risb.diagnostics.DiagnosticObserver, optional
         Passive reporter of lattice events. None disables reporting.
+    comm : risb.helpers_mpi.Comm, optional
+        MPI communicator, e.g. ``mpi4py.MPI.COMM_WORLD``, whose ranks split
+        the k-points of `h0_k` into contiguous parts. Every rank must call the
+        same methods, and the impurity solvers must give the same results on
+        every rank. The attributes indexed by k, such as :attr:`h0_k`,
+        :attr:`h0_kin_k`, :attr:`projectors` if they depend on k,
+        :attr:`eigenvalues_qp` and :attr:`density_qp_k`, are at the k-points
+        of this rank. Default is a single process.
 
     """
 
@@ -200,10 +209,20 @@ class BaseLatticeSolver(ABC):
         force_real_atol: float = 1e-12,
         force_real_rtol: float = 1e-10,
         diagnostics: DiagnosticObserver | None = None,
+        comm: Comm | None = None,
     ) -> None:
-        #: risb.types.BlockMatrixLike : Non-interacting Hamiltonian in k-space.
-        self.h0_k = h0_k
-        self.band_integrator = band_integrator
+        #: risb.helpers_mpi.Comm : Communicator of the ranks that split the k-points.
+        self.comm: Comm = SerialComm() if comm is None else comm
+        n_k = np.shape(next(iter(h0_k.values())))[0]
+        kpoints = contiguous_slice(self.comm, n_k)
+        # Number of k-points of the whole mesh
+        self._n_k = n_k
+        #: risb.types.BlockMatrix : Non-interacting Hamiltonian in k-space.
+        self.h0_k = _at_kpoints(h0_k, kpoints)
+        #: risb.kintegration.BandKIntegrator : Copy of `band_integrator` for
+        #: the k-points of this rank, from
+        #: :meth:`~risb.kintegration.BandKIntegrator.split`.
+        self.band_integrator = band_integrator.split(n_k, self.comm)
         self.diagnostics = diagnostics
 
         # FIXME is this the best way to make sure gf_struct is a list of gf_struct?
@@ -246,7 +265,11 @@ class BaseLatticeSolver(ABC):
                     raise ValueError(msg)
                 self._copies[i] = (originals[0], solver.rotations)
 
-        self.projectors = projectors
+        self.projectors = (
+            None
+            if projectors is None
+            else [_at_kpoints(P, kpoints) for P in projectors]
+        )
         if (self.projectors is not None) and (len(self.projectors) != self.n_clusters):
             msg = f"Need a projector (got {len(self.projectors)}) for each cluster (got {self.n_clusters}) !"
             raise ValueError(msg)
@@ -261,8 +284,9 @@ class BaseLatticeSolver(ABC):
         if len(self.gf_struct_mapping) != self.n_clusters:
             msg = f"Need a gf_struct_mapping (got {len(self.gf_struct_mapping)}) for each cluster (got {self.n_clusters}) !"
             raise ValueError(msg)
-        if check_projectors and self.projectors is not None:
-            _check_projectors(h0_k, self.projectors, self.gf_struct_mapping)
+        if check_projectors and projectors is not None:
+            # On the whole mesh, so that every rank raises
+            _check_projectors(h0_k, projectors, self.gf_struct_mapping)
 
         self.double_counting = double_counting
 
@@ -318,22 +342,26 @@ class BaseLatticeSolver(ABC):
         self._projectors_qp: Sequence[BlockMatrixLike] | None = self.projectors
         if self.n_ghost_electrons > 0:
             self._projectors_qp = helpers.get_ghost_projectors(
-                h0_k, self.bath_size, self.projectors, self.gf_struct_mapping
+                self.h0_k, self.bath_size, self.projectors, self.gf_struct_mapping
             )
 
         #: list of risb.types.BlockMatrix : Local Hamiltonian of each cluster.
         self.h0_loc_matrix = self._get_h0_loc_matrix()
         #: risb.types.BlockMatrix : Dispersion with the cluster local terms removed.
         self.h0_kin_k = helpers.get_h0_kin_k(
-            h0_k, projectors, self.gf_struct_mapping, h0_loc_matrix=self.h0_loc_matrix
+            self.h0_k,
+            self.projectors,
+            self.gf_struct_mapping,
+            h0_loc_matrix=self.h0_loc_matrix,
         )
 
         # The largest energy of the bands of h0_kin_k from zero, an energy
-        # scale of the quasiparticle bands
-        self._kinetic_half_bandwidth = max(
-            float(np.max(np.abs(np.linalg.eigvalsh(h0))))
+        # scale of the quasiparticle bands. A rank can have no k-points
+        largest_energy = max(
+            float(np.max(np.abs(np.linalg.eigvalsh(h0)), initial=0))
             for h0 in self.h0_kin_k.values()
         )
+        self._kinetic_half_bandwidth = float(max(self.comm.allgather(largest_energy)))
 
         #: list of risb.types.BlockMatrix : Renormalization matrix
         #: from c- to f-electrons at the mean-field level for each cluster.
@@ -703,7 +731,7 @@ class BaseLatticeSolver(ABC):
         configuration: dict[str, object] = {
             "clusters": self.n_clusters,
             "blocks": self.gf_struct,
-            "kpoints": {bl: np.shape(h)[0] for bl, h in self.h0_k.items()},
+            "kpoints": dict.fromkeys(self.h0_k, self._n_k),
         }
         if self.mu is not None:
             configuration |= {"mu": self.mu, "n_target": self.n_target}
@@ -1380,8 +1408,9 @@ class BaseLatticeSolver(ABC):
         C = helpers.upfold(
             identities, self.h0_kin_k, self._projectors_qp, self.gf_struct_mapping
         )
-        if all(np.allclose(C_bl, np.eye(C_bl.shape[-1])) for C_bl in C.values()):
-            # Every orbital is in a cluster
+        # Every orbital is in a cluster, at the k-points of every rank
+        covered = all(np.allclose(C_bl, np.eye(C_bl.shape[-1])) for C_bl in C.values())
+        if all(self.comm.allgather(covered)):
             return lambda _mu: 0.0, lambda _mu: 0.0
 
         # Keep only the last shifted bands: each takes as much memory as h_qp
@@ -1439,6 +1468,14 @@ class BaseLatticeSolver(ABC):
             beta=self.beta,
         )
         return mu + dmu
+
+
+def _at_kpoints(blocks: BlockMatrixLike, kpoints: slice) -> BlockMatrix:
+    # The blocks at these k-points; blocks that do not depend on k are kept
+    return {
+        bl: np.asarray(M)[kpoints] if np.ndim(M) == 3 else np.asarray(M)
+        for bl, M in blocks.items()
+    }
 
 
 def _shifted(A: list[BlockMatrix], shift: float) -> list[BlockMatrix]:

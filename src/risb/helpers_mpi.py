@@ -82,6 +82,29 @@ def round_robin(comm: Comm, n: int) -> range:
     return range(comm.rank, n, comm.size)
 
 
+def contiguous_slice(comm: Comm, n: int) -> slice:
+    """
+    Return the indices of the tasks of this rank, of ``n`` tasks split over the ranks into contiguous parts.
+
+    The parts are in the order of the ranks, and their sizes differ by at
+    most one.
+
+    Parameters
+    ----------
+    comm : Comm
+        Communicator of the ranks.
+    n : int
+        Number of tasks.
+
+    Returns
+    -------
+    slice
+        Indices of the tasks of this rank.
+
+    """
+    return slice(n * comm.rank // comm.size, n * (comm.rank + 1) // comm.size)
+
+
 def gather_tasks[T](comm: Comm, results: Mapping[int, T]) -> dict[int, T]:
     """
     Return the results of the tasks of every rank on every rank.

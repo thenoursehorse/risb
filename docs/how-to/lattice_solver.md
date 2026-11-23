@@ -540,6 +540,29 @@ S = LatticeSolver(...
 This will make most impurity solvers faster, and the other matrix
 operations faster. For many systems forcing the matrices to be real is fine.
 
+## k-points on MPI ranks
+
+The k-points can be split over MPI ranks, with mpi4py installed as in
+[MPI ranks](impurity_solvers.md#mpi-ranks). Pass the communicator to the solver
+
+```python
+from mpi4py import MPI
+
+S = LatticeSolver(..., comm=MPI.COMM_WORLD)
+```
+
+and run the script on every rank, e.g., `mpirun -n 8 python script.py`. Each
+rank keeps a contiguous part of the k-points, so `S.h0_k`, `S.h0_kin_k`,
+`S.eigenvalues_qp` and the other arrays indexed by k hold only that part. Pass
+`comm=S.comm` to the helpers that sum over k
+
+```python
+omega = helpers.get_thermal_grand_potential(..., comm=S.comm)
+```
+
+Give {py:class}`~risb.diagnostics.LatticeDiagnostics` the same `comm`, so that
+each rank writes its own file.
+
 [^LanataGhost2017]:
     [N. Lanatà, T.-H. Lee, Y.-X. Yao, and V. Dobrosavljević,
     _Emergent Bloch excitations in Mott matter_,

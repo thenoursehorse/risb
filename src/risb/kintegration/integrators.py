@@ -1,6 +1,7 @@
 """Bands of quadratic Hamiltonians on a k-point mesh, their occupations and Brillouin-zone averages."""
 
 from collections.abc import Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass
 
 import numpy as np
@@ -8,6 +9,7 @@ from numpy.typing import NDArray
 from scipy.optimize import brentq
 
 from risb.diagnostics.output import DiagnosticObserver, stage
+from risb.helpers_mpi import Comm, SerialComm, contiguous_slice
 from risb.types import BlockMatrix, BlockMatrixLike, BlockRealArray, SmearFunction
 
 from .smearing import fermi_function, hole_function
@@ -126,10 +128,44 @@ class BandKIntegrator:
         self.use_midgap = use_midgap
         self.electron_count_atol = electron_count_atol
         self.diagnostics = diagnostics
+        # The ranks that share the mesh, and the weights of the k-points of
+        # this rank, normalized over the whole mesh. Set by split
+        self._comm: Comm = SerialComm()
+        self._weights_of_rank: NDArray[np.float64] | None = None
+
+    def split(self, n_k: int, comm: Comm) -> BandKIntegrator:
+        """
+        Return a copy for this rank's part of a mesh of ``n_k`` k-points split over the ranks.
+
+        Each rank takes a contiguous part of the mesh, from
+        :func:`risb.helpers_mpi.contiguous_slice`. The copy takes arrays at the
+        k-points of this rank, and its Brillouin-zone averages, electron counts
+        and chemical potentials are those of the whole mesh. Every rank must
+        call the same methods.
+
+        Parameters
+        ----------
+        n_k : int
+            Number of k-points of the whole mesh.
+        comm : risb.helpers_mpi.Comm
+            Communicator of the ranks.
+
+        Returns
+        -------
+        BandKIntegrator
+
+        """
+        part = copy(self)
+        part._comm = comm
+        part._weights_of_rank = self._mesh_weights(n_k)[contiguous_slice(comm, n_k)]
+        return part
 
     def kpoint_weights(self, n_k: int) -> NDArray[np.float64]:
         """
         Return the normalized weights of a mesh of ``n_k`` k-points.
+
+        For a copy from :meth:`split`, they are the weights of the ``n_k``
+        k-points of this rank, normalized over the whole mesh.
 
         Parameters
         ----------
@@ -142,13 +178,12 @@ class BandKIntegrator:
             Weights that sum to one; equal weights when none were given.
 
         """
-        if self.weights is None:
-            return np.full(n_k, 1 / n_k)
-        if len(self.weights) != n_k:
-            msg = "The k-point weights and sampled arrays have different lengths."
+        if self._weights_of_rank is None:
+            return self._mesh_weights(n_k)
+        if len(self._weights_of_rank) != n_k:
+            msg = "The k-point weights of this rank and sampled arrays have different lengths."
             raise ValueError(msg)
-        weights: NDArray[np.float64] = self.weights / self.weights.sum()
-        return weights
+        return self._weights_of_rank
 
     def diagonalize(self, hamiltonian: BlockMatrixLike) -> Bands:
         """
@@ -329,10 +364,16 @@ class BandKIntegrator:
             mu: float | None = None
             sampled_gap: float | None = None
             if self.use_midgap:
+                # The levels of every rank
+                eigenvalues = {
+                    block: np.concatenate(self._comm.allgather(e))
+                    for block, e in bands.eigenvalues.items()
+                }
                 n_k = next(iter(bands.eigenvalues.values())).shape[0]
+                weights = np.concatenate(self._comm.allgather(self.kpoint_weights(n_k)))
                 occupied_edge, empty_edge = get_filling_edges(
-                    bands.eigenvalues,
-                    self.kpoint_weights(n_k),
+                    eigenvalues,
+                    weights,
                     n_target,
                     electron_count_atol=self.electron_count_atol,
                 )
@@ -342,12 +383,17 @@ class BandKIntegrator:
                     mu = midpoint
             midgap_accepted = mu is not None
             if mu is None:
-                low = (
-                    min(float(e.min()) for e in bands.eigenvalues.values()) - 50 / beta
+                # The lowest and highest levels of every rank; a rank can
+                # have no k-points
+                lowest = min(
+                    float(np.min(e, initial=np.inf)) for e in bands.eigenvalues.values()
                 )
-                high = (
-                    max(float(e.max()) for e in bands.eigenvalues.values()) + 50 / beta
+                highest = max(
+                    float(np.max(e, initial=-np.inf))
+                    for e in bands.eigenvalues.values()
                 )
+                low = min(self._comm.allgather(lowest)) - 50 / beta
+                high = max(self._comm.allgather(highest)) + 50 / beta
                 mu = float(brentq(residual, low, high, xtol=np.nextafter(0.0, 1.0)))
             dmu = 0.0
             if abs(residual(mu)) > self.electron_count_atol:
@@ -387,6 +433,9 @@ class BandKIntegrator:
         """
         Return the Brillouin-zone average of an array whose first index is the k-point of the mesh.
 
+        For a copy from :meth:`split`, the array is at the k-points of this
+        rank, and the average is over the whole mesh.
+
         Parameters
         ----------
         array_k : numpy.ndarray
@@ -398,7 +447,19 @@ class BandKIntegrator:
 
         """
         weights = self.kpoint_weights(array_k.shape[0])
-        return np.asarray(np.tensordot(weights, array_k, axes=(0, 0)))
+        return np.asarray(
+            self._comm.allreduce(np.tensordot(weights, array_k, axes=(0, 0)))
+        )
+
+    def _mesh_weights(self, n_k: int) -> NDArray[np.float64]:
+        # The normalized weights of the whole mesh
+        if self.weights is None:
+            return np.full(n_k, 1 / n_k)
+        if len(self.weights) != n_k:
+            msg = "The k-point weights and sampled arrays have different lengths."
+            raise ValueError(msg)
+        weights: NDArray[np.float64] = self.weights / self.weights.sum()
+        return weights
 
 
 def get_filling_edges(

@@ -24,6 +24,7 @@ import numpy as np
 
 from risb import helpers
 from risb.diagnostics import DiagnosticObserver
+from risb.helpers_mpi import Comm
 from risb.kintegration import BandKIntegrator, Bands, max_occupation_slope
 from risb.solve_lattice_base import BaseLatticeSolver
 from risb.stabilization import (
@@ -79,7 +80,7 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r
+    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r, comm
         As in :class:`.BaseLatticeSolver`.
 
     """
@@ -108,6 +109,7 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
         force_real_atol: float = 1e-12,
         force_real_rtol: float = 1e-10,
         diagnostics: DiagnosticObserver | None = None,
+        comm: Comm | None = None,
     ) -> None:
         super().__init__(
             h0_k,
@@ -120,6 +122,7 @@ class ZeroTemperatureLatticeSolver(BaseLatticeSolver):
             force_real_atol=force_real_atol,
             force_real_rtol=force_real_rtol,
             diagnostics=diagnostics,
+            comm=comm,
             check_projectors=check_projectors,
             double_counting=double_counting,
             bath_size=bath_size,
@@ -321,7 +324,7 @@ class LatticeSolver(ZeroTemperatureLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r
+    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r, comm
         As in :class:`.BaseLatticeSolver`.
 
     """
@@ -350,6 +353,7 @@ class LatticeSolver(ZeroTemperatureLatticeSolver):
         force_real_atol: float = 1e-12,
         force_real_rtol: float = 1e-10,
         diagnostics: DiagnosticObserver | None = None,
+        comm: Comm | None = None,
     ) -> None:
         if (n_target is None) == (mu is None):
             msg = "Need one of mu or n_target !"
@@ -373,6 +377,7 @@ class LatticeSolver(ZeroTemperatureLatticeSolver):
             force_real_atol=force_real_atol,
             force_real_rtol=force_real_rtol,
             diagnostics=diagnostics,
+            comm=comm,
         )
         # The quasiparticle bands are filled with one of these. self.mu and
         # self.n_target stay None: they belong to the physical orbitals
@@ -476,7 +481,7 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, check_projectors, double_counting, bath_size, pin_full_empty, gauge_fix, clip_r, force_real_atol, force_real_rtol, diagnostics
+    h0_k, gf_struct, impurity_solvers, projectors, gf_struct_mapping, symmetrizers, force_real, check_projectors, double_counting, bath_size, pin_full_empty, gauge_fix, clip_r, force_real_atol, force_real_rtol, diagnostics, comm
         As in :class:`.ZeroTemperatureLatticeSolver`.
 
     """
@@ -514,6 +519,7 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
         force_real_atol: float = 1e-12,
         force_real_rtol: float = 1e-10,
         diagnostics: DiagnosticObserver | None = None,
+        comm: Comm | None = None,
     ) -> None:
         super().__init__(
             h0_k,
@@ -534,6 +540,7 @@ class PhysicalMuLatticeSolver(ZeroTemperatureLatticeSolver):
             force_real_atol=force_real_atol,
             force_real_rtol=force_real_rtol,
             diagnostics=diagnostics,
+            comm=comm,
         )
 
         self.max_qp_filling_deviation = max_qp_filling_deviation

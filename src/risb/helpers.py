@@ -32,6 +32,7 @@ from scipy.linalg import sqrtm
 from scipy.optimize import brentq, least_squares
 from scipy.special import expit
 
+from risb.helpers_mpi import Comm, SerialComm
 from risb.types import (
     BlockMatrix,
     BlockMatrixLike,
@@ -1218,6 +1219,7 @@ def get_lagrangian(
     projectors: Sequence[BlockMatrixLike] | None = None,
     gf_struct_mapping: Sequence[Mapping[str, str]] | None = None,
     impurity_entropy: Sequence[float] | None = None,
+    comm: Comm | None = None,
 ) -> float:
     r"""
     Return the RISB Lagrangian.
@@ -1259,7 +1261,8 @@ def get_lagrangian(
         Chemical potential.
     projectors : list of risb.types.BlockMatrixLike, optional
         The projectors onto the subspace of each cluster, as in
-        :class:`risb.LatticeSolver`.
+        :class:`risb.LatticeSolver`, at the k-points of ``h0_kin_k`` if they
+        depend on k.
     gf_struct_mapping : list of mapping, optional
         The mapping from the blocks of each cluster to the blocks of
         ``h0_kin_k``, as in :class:`risb.LatticeSolver`. Default assumes the
@@ -1271,6 +1274,10 @@ def get_lagrangian(
         :attr:`risb.impurity_solvers.FockitImpuritySolver.entropy`. The
         Lagrangian then has the free energy of each impurity problem instead of
         its energy. Default is zero, the ground state.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``h0_kin_k`` at
+        the k-points of this rank, e.g., :attr:`risb.LatticeSolver.comm`.
+        Default is a single process.
 
     Returns
     -------
@@ -1333,11 +1340,14 @@ def get_lagrangian(
     )
 
     # The term of the quasiparticles has -mu n_g from the ghost electrons
+    comm = SerialComm() if comm is None else comm
     lagrangian = mu * n_ghost_electrons
     for bl, h0 in h0_kin_k.items():
         eigenvalues = np.linalg.eigvalsh(get_h_qp(R_full[bl], Lambda_full[bl], h0, mu))
-        n_k = eigenvalues.shape[0]
-        lagrangian -= np.sum(np.logaddexp(0, -beta * eigenvalues)) / (beta * n_k)
+        n_k = comm.allreduce(eigenvalues.shape[0])
+        lagrangian -= comm.allreduce(np.sum(np.logaddexp(0, -beta * eigenvalues))) / (
+            beta * n_k
+        )
 
     for i in range(n_clusters):
         lagrangian += h_loc_energy[i]
@@ -1354,7 +1364,9 @@ def get_lagrangian(
     return float(lagrangian)
 
 
-def get_entropy_qp(eigenvalues: BlockRealArray, beta: float, mu: float) -> float:
+def get_entropy_qp(
+    eigenvalues: BlockRealArray, beta: float, mu: float, *, comm: Comm | None = None
+) -> float:
     """
     Return the entropy of the quasiparticles per unit cell.
 
@@ -1367,6 +1379,10 @@ def get_entropy_qp(eigenvalues: BlockRealArray, beta: float, mu: float) -> float
         Inverse temperature of the Fermi-Dirac occupations.
     mu : float
         Chemical potential.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``eigenvalues`` at
+        the k-points of this rank, e.g., :attr:`risb.LatticeSolver.comm`.
+        Default is a single process.
 
     Returns
     -------
@@ -1376,9 +1392,12 @@ def get_entropy_qp(eigenvalues: BlockRealArray, beta: float, mu: float) -> float
         quasiparticle term of :func:`get_lagrangian`.
 
     """
+    comm = SerialComm() if comm is None else comm
     entropy = 0.0
     for e in eigenvalues.values():
-        entropy += _fermi_entropy(beta * (e - mu)) / e.shape[0]
+        entropy += comm.allreduce(_fermi_entropy(beta * (e - mu))) / comm.allreduce(
+            e.shape[0]
+        )
     return float(entropy)
 
 
@@ -1409,6 +1428,7 @@ def get_entropy(
     beta: float,
     mu: float,
     impurity_entropy: Sequence[float],
+    comm: Comm | None = None,
 ) -> float:
     """
     Return the entropy of RISB per unit cell.
@@ -1430,6 +1450,10 @@ def get_entropy(
         Entropy of the impurity problem of each cluster, in the order of the
         clusters, from :func:`get_entropy_impurity`, e.g.,
         :attr:`risb.impurity_solvers.FockitImpuritySolver.entropy`.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``eigenvalues`` at
+        the k-points of this rank, e.g., :attr:`risb.LatticeSolver.comm`.
+        Default is a single process.
 
     Returns
     -------
@@ -1437,7 +1461,9 @@ def get_entropy(
         :func:`get_entropy_qp` plus the sum of ``impurity_entropy``.
 
     """
-    return get_entropy_qp(eigenvalues, beta, mu) + float(np.sum(impurity_entropy))
+    return get_entropy_qp(eigenvalues, beta, mu, comm=comm) + float(
+        np.sum(impurity_entropy)
+    )
 
 
 def get_thermal_grand_potential(
@@ -1450,6 +1476,7 @@ def get_thermal_grand_potential(
     beta: float,
     mu: float,
     impurity_grand_potential: Sequence[float],
+    comm: Comm | None = None,
 ) -> float:
     r"""
     Return the grand potential per unit cell of finite-temperature ghost RISB.
@@ -1479,6 +1506,10 @@ def get_thermal_grand_potential(
         Grand potential of the impurity problem of each cluster, in the order
         of the clusters, e.g.,
         :attr:`risb.impurity_solvers.FockitThermalImpuritySolver.grand_potential`.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``eigenvalues`` at
+        the k-points of this rank, e.g., :attr:`risb.ThermalLatticeSolver.comm`.
+        Default is a single process.
 
     Returns
     -------
@@ -1498,9 +1529,12 @@ def get_thermal_grand_potential(
     .. _arXiv260320559: https://arxiv.org/abs/2603.20559
 
     """
+    comm = SerialComm() if comm is None else comm
     omega = 0.0
     for e in eigenvalues.values():
-        omega -= np.sum(np.logaddexp(0, -beta * (e - mu))) / (beta * e.shape[0])
+        omega -= comm.allreduce(np.sum(np.logaddexp(0, -beta * (e - mu)))) / (
+            beta * comm.allreduce(e.shape[0])
+        )
     for i, R_i in enumerate(R):
         omega += impurity_grand_potential[i]
         for bl in R_i:
@@ -1520,6 +1554,7 @@ def get_thermal_entropy(
     beta: float,
     mu: float,
     impurity_entropy: Sequence[float],
+    comm: Comm | None = None,
 ) -> float:
     """
     Return the entropy per unit cell of finite-temperature ghost RISB.
@@ -1549,6 +1584,10 @@ def get_thermal_entropy(
         Entropy of the impurity problem of each cluster, in the order of the
         clusters, e.g.,
         :attr:`risb.impurity_solvers.FockitImpuritySolver.entropy`.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``eigenvalues`` at
+        the k-points of this rank, e.g., :attr:`risb.ThermalLatticeSolver.comm`.
+        Default is a single process.
 
     Returns
     -------
@@ -1563,7 +1602,9 @@ def get_thermal_entropy(
     at fixed matrices, minus the entropy of each state.
 
     """
-    entropy = get_entropy_qp(eigenvalues, beta, mu) + float(np.sum(impurity_entropy))
+    entropy = get_entropy_qp(eigenvalues, beta, mu, comm=comm) + float(
+        np.sum(impurity_entropy)
+    )
     for i, R_i in enumerate(R):
         for bl in R_i:
             h = get_h0_emb(R_i[bl], Lambda[i][bl], D[i][bl], Lambda_c[i][bl], mu)

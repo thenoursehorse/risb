@@ -1,10 +1,12 @@
 # ruff: noqa: D100, D103
 from collections.abc import Hashable
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+from test_common import assert_passes_on_two_ranks
 
 from risb.kintegration import (
     BandKIntegrator,
@@ -254,3 +256,9 @@ def test_extrapolation_recovers_zero_temperature_integrals_of_a_complex_multiblo
         n_target=1.4,
     )
     assert not too_short.converged
+
+
+def test_lattice_solvers_on_kpoints_split_over_mpi_ranks_give_the_serial_solution() -> (
+    None
+):
+    assert_passes_on_two_ranks(Path(__file__).parent / "test_mpi_kintegration.py")

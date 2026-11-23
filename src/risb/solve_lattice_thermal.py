@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 
 from risb import helpers
 from risb.diagnostics import DiagnosticObserver
+from risb.helpers_mpi import Comm
 from risb.kintegration import BandKIntegrator
 from risb.optimize import DIIS, NewtonSolver, OnPlateau, ScipyRoot, SolveResult
 from risb.optimize.fixed_point import Callback
@@ -143,7 +144,7 @@ class ThermalLatticeSolver(BaseLatticeSolver):
 
     Other Parameters
     ----------------
-    h0_k, gf_struct, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r
+    h0_k, gf_struct, projectors, gf_struct_mapping, symmetrizers, force_real, force_real_atol, force_real_rtol, check_projectors, double_counting, bath_size, gauge_fix, clip_r, comm
         As in :class:`.BaseLatticeSolver`.
 
     """
@@ -182,6 +183,7 @@ class ThermalLatticeSolver(BaseLatticeSolver):
         force_real_atol: float = 1e-12,
         force_real_rtol: float = 1e-10,
         diagnostics: DiagnosticObserver | None = None,
+        comm: Comm | None = None,
     ) -> None:
         super().__init__(
             h0_k,
@@ -194,6 +196,7 @@ class ThermalLatticeSolver(BaseLatticeSolver):
             force_real_atol=force_real_atol,
             force_real_rtol=force_real_rtol,
             diagnostics=diagnostics,
+            comm=comm,
             check_projectors=check_projectors,
             double_counting=double_counting,
             bath_size=bath_size,
