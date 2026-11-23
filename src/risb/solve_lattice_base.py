@@ -27,7 +27,6 @@ from typing import TypeIs, cast
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import brentq
 
 from risb import helpers
 from risb.diagnostics import DiagnosticObserver
@@ -59,6 +58,13 @@ _DEFAULT_MU_STEP = MuUnitStep()
 _DEFAULT_REFIT_STEP = MuNewtonStep(min_slope=1e-3)
 # A quasiparticle is full or empty when n (1 - n) is below this
 _FULL_EMPTY_TOL = 1e-10
+# Prediction of mu: the step in mu for the slope of the predicted impurity
+# charge, the filling error and the step in mu at which Newton's method stops,
+# and its largest number of steps
+_PREDICTION_DMU = 1e-5
+_PREDICTION_FILLING_TOL = 1e-12
+_PREDICTION_MU_TOL = 2e-12
+_MAX_PREDICTION_STEPS = 100
 
 
 class DiscardedImaginaryWarning(RuntimeWarning):
@@ -1310,7 +1316,7 @@ class BaseLatticeSolver(ABC):
             for i in range(self.n_clusters)
         ]
         assert self.mu is not None
-        mu = self.mu
+        mu, n_target = self.mu, self.n_target
 
         def impurity_filling(dmu: float) -> float:
             return sum(
@@ -1318,29 +1324,62 @@ class BaseLatticeSolver(ABC):
                 for predictor in original_predictors
             )
 
-        def filling(dmu: float) -> float:
-            return self._outside_filling(mu + dmu) + impurity_filling(dmu)
+        def filling_error(dmu: float) -> float:
+            return self._outside_filling(mu + dmu) + impurity_filling(dmu) - n_target
 
-        dmu, n = 0.0, filling(0.0)
+        def slope(dmu: float) -> float:
+            # The predictors give only the charge, so its slope is a central
+            # difference
+            impurity = (
+                impurity_filling(dmu + _PREDICTION_DMU)
+                - impurity_filling(dmu - _PREDICTION_DMU)
+            ) / (2 * _PREDICTION_DMU)
+            return self._outside_filling_slope(mu + dmu) + impurity
+
+        # Newton steps from dmu = 0, within the energy scale of the model. Once
+        # one dmu gives too few electrons and another too many, a step that
+        # leaves the interval between them bisects it instead
         largest_step = self._energy_scale()
-        if (
-            abs(n - self.n_target) > self.max_filling_error
-            and (filling(-largest_step) - self.n_target)
-            * (filling(largest_step) - self.n_target)
-            < 0
-        ):
-            dmu = brentq(
-                lambda x: filling(x) - self.n_target, -largest_step, largest_step
-            )
-            n = filling(dmu)
+        start_error = filling_error(0.0)
+        dmu, error = 0.0, start_error
+        if abs(error) > self.max_filling_error:
+            # Highest dmu with too few electrons and lowest dmu with too many
+            below, above = (0.0, np.inf) if error < 0 else (-np.inf, 0.0)
+            for _ in range(_MAX_PREDICTION_STEPS):
+                gradient = slope(dmu)
+                # If the filling does not rise with dmu, go to the end of the
+                # range towards the target
+                newton = (
+                    dmu - error / gradient
+                    if gradient > 0
+                    else -np.sign(error) * largest_step
+                )
+                new_dmu = float(np.clip(newton, -largest_step, largest_step))
+                bracketed = np.isfinite(below) and np.isfinite(above)
+                if bracketed and not below < new_dmu < above:
+                    new_dmu = (below + above) / 2
+                if abs(new_dmu - dmu) <= _PREDICTION_MU_TOL:
+                    break
+                dmu, error = new_dmu, filling_error(new_dmu)
+                if abs(error) <= _PREDICTION_FILLING_TOL:
+                    break
+                if error < 0:
+                    below = dmu
+                else:
+                    above = dmu
+            # With no sign change of the error within the energy scale, mu stays
+            if abs(error) > self.max_filling_error and not (
+                np.isfinite(below) and np.isfinite(above)
+            ):
+                dmu, error = 0.0, start_error
         self._move_mu(dmu)
         self._emit(
             "filling.predicted",
             iteration=self.iteration + 1,
             mu=self.mu,
             dmu=dmu,
-            filling=n,
-            target=self.n_target,
+            filling=n_target + error,
+            target=n_target,
         )
 
     def _refit_mu(self, rho_c: list[BlockMatrix]) -> None:
