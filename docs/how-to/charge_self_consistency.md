@@ -289,6 +289,36 @@ must refer to the same DFT update and use the same energy units. Supply
 $E_{\mathrm{dc}}$ from the same double-counting prescription as the
 potential.
 
+## k-points on MPI ranks
+
+If the solver splits the k-points over MPI ranks, as in
+[k-points on MPI ranks](lattice_solver.md#k-points-on-mpi-ranks), its arrays
+indexed by k, such as `S.h0_k` and `S.density_qp_k`, hold only the k-points of
+this rank. Give the density and energy helpers the weights of the same
+k-points and `comm=S.comm`
+
+```python
+from risb.helpers_mpi import contiguous_slice
+
+kpoints = contiguous_slice(S.comm, len(weights))
+density_k = helpers.get_density_matrix_k(
+    R_full=S.R_full,
+    density_qp_k=S.density_qp_k,
+    weights=weights[kpoints],
+    rho_c=S.rho_c,
+    projectors=S.projectors,
+    gf_struct_mapping=gf_struct_mapping,
+    comm=S.comm,
+)
+band_energy = helpers.get_band_energy(
+    S.h0_k, density_k, weights=weights[kpoints], comm=S.comm
+)
+```
+
+`density_k` is then at the k-points of this rank. Pass the same `weights`
+and `comm` to `project_charge_neutral_density_matrix_k`, and subtract
+`density_dft_k[bl][kpoints]` to get `delta_n`.
+
 ## Putting the outer loop together
 
 You can now repeat the fixed-charge calculation and DFT charge update.

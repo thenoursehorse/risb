@@ -112,6 +112,55 @@ def test_band_filling_on_kpoints_split_over_ranks_gives_the_serial_solution() ->
         assert bands == pytest.approx(expected.eigenvalues_qp[bl], abs=1e-8)
 
 
+def test_density_on_kpoints_split_over_ranks_is_the_serial_one() -> None:
+    U = 6.0
+    model, weights = metal_on_ligand(U)
+
+    def density_and_energy(
+        comm: Comm | None,
+    ) -> tuple[dict[str, NDArray[np.inexact]], float]:
+        S = LatticeSolver(
+            impurity_solvers=impurity_solver(U),
+            band_integrator=BandKIntegrator(weights, beta=100),
+            n_target=N_TARGET,
+            comm=comm,
+            **model,  # type: ignore[arg-type]
+        )
+        assert S.solve(tol=1e-10).converged
+        weights_of_rank = weights[contiguous_slice(S.comm, len(weights))]
+        density_k = helpers.get_density_matrix_k(
+            R_full=S.R_full,
+            density_qp_k=S.density_qp_k,
+            weights=weights_of_rank,
+            rho_c=S.rho_c,
+            projectors=S.projectors,
+            comm=S.comm,
+        )
+        # One electron fewer than the solution, so that the projection shifts
+        # the occupations
+        projected = helpers.project_charge_neutral_density_matrix_k(
+            density_k=density_k,
+            n_target=N_TARGET - 1,
+            weights=weights_of_rank,
+            comm=S.comm,
+        )
+        energy = helpers.get_band_energy(
+            S.h0_k, density_k, weights=weights_of_rank, comm=S.comm
+        )
+        # The parts of every rank, in the order of the ranks
+        return {
+            bl: np.concatenate(S.comm.allgather(rho)) for bl, rho in projected.items()
+        }, energy
+
+    (expected, expected_energy), (projected, energy) = (
+        density_and_energy(None),
+        density_and_energy(MPI.COMM_WORLD),
+    )
+    for bl in SPINS:
+        assert projected[bl] == pytest.approx(expected[bl], abs=1e-8)
+    assert energy == pytest.approx(expected_energy, abs=1e-8)
+
+
 def test_mu_with_refits_on_kpoints_split_over_ranks_gives_the_serial_solution() -> None:
     U = 6.0
     model, weights = metal_on_ligand(U)

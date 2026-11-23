@@ -1620,6 +1620,7 @@ def get_density_matrix_k(
     weights: NDArray[np.float64] | None = None,
     projectors: Sequence[BlockMatrixLike] | None = None,
     gf_struct_mapping: Sequence[Mapping[str, str]] | None = None,
+    comm: Comm | None = None,
 ) -> BlockMatrix:
     r"""
     Return the density matrix of the electrons at each k-point.
@@ -1651,6 +1652,11 @@ def get_density_matrix_k(
     gf_struct_mapping : list of mapping, optional
         The mapping from the blocks of each cluster to the blocks of the
         lattice. Default assumes they are the same.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, e.g.,
+        :attr:`risb.LatticeSolver.comm`. ``density_qp_k`` and ``weights`` are
+        at the k-points of this rank, as are ``R_full`` and ``projectors`` if
+        they depend on k. Default is a single process.
 
     Returns
     -------
@@ -1669,6 +1675,7 @@ def get_density_matrix_k(
     if density_qp_k is None:
         msg = "Supply quasiparticle densities on the CSC k-point mesh."
         raise ValueError(msg)
+    comm = SerialComm() if comm is None else comm
     density: BlockMatrix = {}
     for bl, n_qp in density_qp_k.items():
         density[bl] = _dagger(R_full[bl]) @ n_qp @ R_full[bl]
@@ -1678,9 +1685,7 @@ def get_density_matrix_k(
         for bl, rho in rho_c_i.items():
             bl_full = gf_struct_mapping[i][bl]
             P = np.eye(rho.shape[-1]) if projectors is None else projectors[i][bl]
-            coherent = np.average(
-                P @ density[bl_full] @ _dagger(P), axis=0, weights=weights
-            )
+            coherent = _average_over_k(P @ density[bl_full] @ _dagger(P), weights, comm)
             density[bl_full] = (
                 density[bl_full] + _dagger(P) @ (np.transpose(rho) - coherent) @ P
             )
@@ -1692,6 +1697,7 @@ def project_charge_neutral_density_matrix_k(
     density_k: BlockMatrixLike,
     n_target: float,
     weights: NDArray[np.float64] | None = None,
+    comm: Comm | None = None,
 ) -> BlockMatrix:
     """
     Return the nearest bounded density with the target total charge.
@@ -1708,6 +1714,10 @@ def project_charge_neutral_density_matrix_k(
     weights : numpy.ndarray, optional
         Relative, nonnegative k-point weights, including IBZ multiplicities.
         They contain no occupations. Omitting them gives equal weights.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``density_k``
+        and ``weights`` at the k-points of this rank, e.g.,
+        :attr:`risb.LatticeSolver.comm`. Default is a single process.
 
     Returns
     -------
@@ -1727,14 +1737,17 @@ def project_charge_neutral_density_matrix_k(
     if not density_k:
         msg = "Supply density matrices on the CSC k-point mesh."
         raise ValueError(msg)
+    comm = SerialComm() if comm is None else comm
     n_k = next(iter(density_k.values())).shape[0]
+    # A rank can have no k-points, but the whole mesh must have some
+    n_k_mesh = comm.allreduce(n_k)
     eigenvalues: BlockRealArray = {}
     eigenvectors: BlockMatrix = {}
     for bl, rho in density_k.items():
         if (
             rho.ndim != 3
             or rho.shape[0] != n_k
-            or n_k == 0
+            or n_k_mesh == 0
             or rho.shape[1] == 0
             or rho.shape[1] != rho.shape[2]
         ):
@@ -1750,16 +1763,17 @@ def project_charge_neutral_density_matrix_k(
         eigenvectors[bl] = eigenvectors_bl
 
     mesh_weights = np.ones(n_k) if weights is None else np.asarray(weights, dtype=float)
+    total_weight = comm.allreduce(mesh_weights.sum())
     if (
         mesh_weights.shape != (n_k,)
         or not np.all(np.isfinite(mesh_weights))
         or np.any(mesh_weights < 0)
-        or not np.isfinite(mesh_weights.sum())
-        or mesh_weights.sum() <= 0
+        or not np.isfinite(total_weight)
+        or total_weight <= 0
     ):
         msg = "Supply finite, nonnegative k-point weights with a positive sum."
         raise ValueError(msg)
-    mesh_weights = mesh_weights / mesh_weights.sum()
+    mesh_weights = mesh_weights / total_weight
     capacity = sum(values.shape[1] for values in eigenvalues.values())
     if not np.isfinite(n_target) or not 0 <= n_target <= capacity:
         msg = "n_target must lie between zero and the physical band-window capacity."
@@ -1774,16 +1788,21 @@ def project_charge_neutral_density_matrix_k(
         }
 
     def charge_error(shift: float) -> float:
-        return float(
-            sum(
-                mesh_weights @ np.clip(values + shift, 0, 1).sum(axis=1)
-                for values in eigenvalues.values()
-            )
-            - n_target
+        charge = sum(
+            mesh_weights @ np.clip(values + shift, 0, 1).sum(axis=1)
+            for values in eigenvalues.values()
         )
+        return float(comm.allreduce(charge) - n_target)
 
-    lower = -max(float(values.max()) for values in eigenvalues.values())
-    upper = 1 - min(float(values.min()) for values in eigenvalues.values())
+    # The shifts that empty and fill every state on the whole mesh
+    largest = max(
+        float(np.max(values, initial=-np.inf)) for values in eigenvalues.values()
+    )
+    smallest = min(
+        float(np.min(values, initial=np.inf)) for values in eigenvalues.values()
+    )
+    lower = -max(comm.allgather(largest))
+    upper = 1 - min(comm.allgather(smallest))
     shift = brentq(charge_error, lower, upper, xtol=1e-14)
     return {
         bl: (eigenvectors_bl * np.clip(eigenvalues[bl] + shift, 0, 1)[:, None, :])
@@ -1797,6 +1816,7 @@ def get_band_energy(
     density_k: BlockMatrixLike,
     *,
     weights: NDArray[np.float64] | None = None,
+    comm: Comm | None = None,
 ) -> float:
     """
     Return the energy of a dispersion with a density matrix at each k-point.
@@ -1811,6 +1831,10 @@ def get_band_energy(
         the bands of a DFT calculation on the diagonal.
     weights : numpy.ndarray, optional
         Relative k-point weights. Omitting them gives equal weights.
+    comm : risb.helpers_mpi.Comm, optional
+        Communicator of the ranks that split the k-points, with ``h0_k``,
+        ``density_k`` and ``weights`` at the k-points of this rank, e.g.,
+        :attr:`risb.LatticeSolver.comm`. Default is a single process.
 
     Returns
     -------
@@ -1818,10 +1842,13 @@ def get_band_energy(
         Weighted band energy summed over blocks.
 
     """
+    comm = SerialComm() if comm is None else comm
     energy = 0.0
     for bl, h0 in h0_k.items():
-        energy += np.average(
-            np.real(np.einsum("kab,kba->k", h0, density_k[bl])), weights=weights
+        energy += float(
+            _average_over_k(
+                np.real(np.einsum("kab,kba->k", h0, density_k[bl])), weights, comm
+            )
         )
     return float(energy)
 
@@ -3011,6 +3038,22 @@ def _dagger(A: NDArray[np.inexact]) -> NDArray[np.inexact]:
 def _fermi_entropy(x: NDArray[np.floating]) -> float:
     # Entropy of fermion modes at energies x in units of the temperature
     return float(np.sum(np.logaddexp(0, -x) + x * expit(-x)))
+
+
+def _average_over_k(
+    values_k: NDArray[np.inexact], weights: NDArray[np.float64] | None, comm: Comm
+) -> NDArray[np.inexact]:
+    # Weighted average over the k-points of every rank, with values_k and
+    # weights at the k-points of this rank
+    if weights is None:
+        return np.asarray(
+            comm.allreduce(values_k.sum(axis=0)) / comm.allreduce(values_k.shape[0])
+        )
+    weights = np.asarray(weights, dtype=float)
+    weighted = values_k * weights.reshape((-1,) + (1,) * (values_k.ndim - 1))
+    return np.asarray(
+        comm.allreduce(weighted.sum(axis=0)) / comm.allreduce(weights.sum())
+    )
 
 
 def _entries(*arrays: NDArray[np.inexact]) -> NDArray[np.float64]:
