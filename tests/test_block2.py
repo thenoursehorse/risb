@@ -134,6 +134,39 @@ def test_ground_state_of_a_ghost_impurity_is_the_exact_one(
             )
 
 
+def test_solve_from_the_previous_ground_state_reaches_the_new_parity_sector() -> None:
+    # The crystal field moves an electron from one orbital and its bath
+    # orbital to the other, which flips the parity of each, conserved by
+    # Kanamori. At the default cutoff the bonds keep no state of the other
+    # parities, so only the mixing sweeps reach them
+    h_int, gf_struct, bath_size, Lambda_c, D, h0_loc = ghost_problem(2, 1)
+    Sz = zero()
+    for bl, i in product(("up", "bath_up"), range(2)):
+        Sz += 0.5 * (nc(bl, i) - nc(bl.replace("up", "dn"), i))
+    expected = FockitImpuritySolver(
+        h_int, gf_struct, diagonal_symmetries={Sz: 0}, bath_size=bath_size
+    )
+    solver = Block2ImpuritySolver(
+        h_int,
+        gf_struct,
+        bond_dim=100,
+        symmetries={"sz": 0},
+        bath_size=bath_size,
+        settings=Block2Settings(reuse_ground_state=True),
+    )
+    for delta in (0.0, 1.6):
+        field = np.diag([-delta / 2, delta / 2])
+        for impurity_solver in (expected, solver):
+            impurity_solver.set_h_imp(
+                {bl: Lambda_c[bl] - field for bl in Lambda_c},
+                D,
+                {bl: h0_loc[bl] + field for bl in h0_loc},
+                mu=1.5,
+            )
+            impurity_solver.solve()
+        assert_same_state(solver, expected)
+
+
 def test_energy_matrices_of_a_nearly_full_bath_orbital_are_the_exact_ones() -> None:
     # The highest ghost of each orbital far below the others, so that its
     # quasiparticle is nearly full and the fitted states are used for its
@@ -509,7 +542,12 @@ def test_non_hermitian_impurity_is_rejected(h_int: OpSum) -> None:
         solve()
 
 
-def test_two_orbital_kanamori_lattice_has_the_exact_quasiparticle_weight() -> None:
+@pytest.mark.parametrize(
+    "reuse_ground_state", [False, True], ids=["random start", "previous state"]
+)
+def test_two_orbital_kanamori_lattice_has_the_exact_quasiparticle_weight(
+    reuse_ground_state: bool,
+) -> None:
     gf_struct = [("up", 2), ("dn", 2)]
     h0_k = build_cubic_h0_k(gf_struct=gf_struct, nkx=10, spatial_dim=3)
     Z = []
@@ -520,7 +558,9 @@ def test_two_orbital_kanamori_lattice_has_the_exact_quasiparticle_weight() -> No
             gf_struct,
             bond_dim=100,
             symmetries={"sz": 0},
-            settings=EXACT,
+            settings=Block2Settings(
+                cutoff=1e-20, tol=1e-12, reuse_ground_state=reuse_ground_state
+            ),
         ),
     ):
         band_integrator = BandKIntegrator(beta=40)

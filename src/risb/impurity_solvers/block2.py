@@ -139,6 +139,14 @@ class Block2Settings:
         sweeps, noise)`` of each stage: random hoppings of ``strength`` times
         the largest one-body coupling, for ``sweeps`` sweeps at the full bond
         dimension with ``noise``. ``()`` turns them off.
+    reuse_ground_state : bool, optional
+        Whether each solve of :class:`Block2ImpuritySolver` starts from the
+        ground state of the previous solve in each sector, instead of from a
+        random state. Default is False.
+    warm_mix_schedule : tuple of tuple, optional
+        As ``mix_schedule``, for a solve that starts from the previous ground
+        state. Default is ``((0.1, 2, 1e-5), (0.01, 2, 1e-5),
+        (0.001, 2, 1e-5), (1e-4, 2, 1e-5))``.
     noise_schedule : tuple of float, optional
         Noise of each sweep of DMRG after the symmetry-mixing sweeps, and of
         the refinement of each state of state-averaged DMRG. The last noise
@@ -192,6 +200,13 @@ class Block2Settings:
         (0.01, 6, 1e-5),
         (0.001, 6, 1e-5),
         (1e-4, 6, 1e-5),
+    )
+    reuse_ground_state: bool = False
+    warm_mix_schedule: tuple[tuple[float, int, float], ...] = (
+        (0.1, 2, 1e-5),
+        (0.01, 2, 1e-5),
+        (0.001, 2, 1e-5),
+        (1e-4, 2, 1e-5),
     )
     noise_schedule: tuple[float, ...] = (1e-6, 1e-6, 0.0)
     mix_davidson_tol: float = 1e-12
@@ -463,15 +478,18 @@ class _Block2Base:
 
     @diagnostic_stage
     @capture_block2
-    def _run(self, sector: _Sector, n_elec: int, nroots: int) -> _Run:
-        # The lowest nroots states in sector with n_elec electrons. Each step
+    def _run(
+        self, sector: _Sector, n_elec: int, nroots: int, start: str | None = None
+    ) -> _Run:
+        # The lowest nroots states in sector with n_elec electrons, starting
+        # from the state "KET" in the directory start if given. Each step
         # below creates its own driver, which is freed when the step returns:
         # creating a driver replaces block2's working memory, which has to
         # outlive the states and operators in it
         self._emit("sector.started", sector=sector, particles=n_elec, roots=nroots)
         scratch = tempfile.TemporaryDirectory(dir=self.settings.scratch_dir)
         energies, tags, discarded_weight = self._solve_states(
-            scratch.name, sector, n_elec, nroots
+            scratch.name, sector, n_elec, nroots, start
         )
         twos, twosz = sector
         if twos is None or twosz is None:
@@ -492,7 +510,12 @@ class _Block2Base:
         return energies, Gs, tags, discarded_weight, scratch
 
     def _solve_states(
-        self, scratch: str, sector: _Sector, n_elec: int, nroots: int
+        self,
+        scratch: str,
+        sector: _Sector,
+        n_elec: int,
+        nroots: int,
+        start: str | None = None,
     ) -> tuple[list[float], list[str], float]:
         # The energies and tags of the lowest nroots states in sector with
         # n_elec electrons, saved in scratch, by state-averaged DMRG (block
@@ -500,7 +523,7 @@ class _Block2Base:
         # largest weight discarded in the last sweeps
         driver, symm_type = self._driver(scratch, sector, n_elec)
         tol = self.settings.tol if nroots == 1 else self.settings.roots_tol
-        ket, mpo = self._optimize(driver, symm_type, nroots, self.bond_dim, tol)
+        ket, mpo = self._optimize(driver, symm_type, nroots, self.bond_dim, tol, start)
         bond_dims, discarded_weights, sweep_energies = driver.get_dmrg_results()
         discarded_weight = float(discarded_weights[-1])
         self._emit(
@@ -594,17 +617,25 @@ class _Block2Base:
         nroots: int,
         M: int,
         tol: float,
+        start: str | None = None,
     ) -> tuple[_MPS, _MPO]:
         # The lowest nroots states of the sector of driver at bond dimension
-        # M, converged to tol, and the MPO of the impurity Hamiltonian
+        # M, converged to tol, starting from the state "KET" in the directory
+        # start if given, and the MPO of the impurity Hamiltonian
         m1, m2 = max(M // 4, min(M, 25)), max(M // 2, min(M, 50))
         settings = self.settings
-        ket = driver.get_random_mps(
-            tag="KET", bond_dim=M if settings.mix_schedule else m1, nroots=nroots
-        )
-        if settings.mix_schedule:
+        if start is None:
+            mix_schedule = settings.mix_schedule
+            ket = driver.get_random_mps(
+                tag="KET", bond_dim=M if mix_schedule else m1, nroots=nroots
+            )
+        else:
+            mix_schedule = settings.warm_mix_schedule
+            _copy_mps(start, driver.scratch, "KET")
+            ket = driver.load_mps("KET")
+        if mix_schedule:
             mixing = self._mixing(symm_type)
-            for strength, sweeps, noise in settings.mix_schedule:
+            for strength, sweeps, noise in mix_schedule:
                 self._emit(
                     "mixing.started", strength=strength, sweeps=sweeps, noise=noise
                 )
@@ -626,6 +657,7 @@ class _Block2Base:
                     cutoff=settings.cutoff,
                     iprint=self._iprint,
                 )
+        if mix_schedule or start is not None:
             schedule: dict[str, Any] = {
                 "bond_dims": [M],
                 "noises": list(settings.noise_schedule),
@@ -858,7 +890,10 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
     impurity, and can end in an excited state. The hoppings keep the
     symmetries in ``symmetries``. At a smaller bond dimension the order of
     nearly degenerate states can differ from that at the full one, and the
-    state can end in the sector of a higher one.
+    state can end in the sector of a higher one. With
+    ``settings.reuse_ground_state``, a solve instead starts from the ground
+    state of the previous solve, with the stages of
+    ``settings.warm_mix_schedule``.
 
     Parameters
     ----------
@@ -993,6 +1028,10 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
         # its sector
         self._state: tuple[tempfile.TemporaryDirectory[str], _Sector] | None = None
         self._charge_response: str | None = None
+        # With settings.reuse_ground_state, a copy of the ground state of each
+        # sector this rank solved last. Each solve makes a new dict, so a
+        # checkpoint keeps the old states
+        self._kept: dict[_Sector, tempfile.TemporaryDirectory[str]] = {}
         self.set_h_int(h_int)
 
         #: float : Lowest energy of the impurity problem, set by :meth:`solve`.
@@ -1035,11 +1074,11 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
 
     @override
     def checkpoint(self) -> Checkpoint:
-        """Save the previous ground-state sector to resolve nearly equal energies."""
-        previous = self._previous
+        """Save the sector of the ground state, and the states the next solve starts from."""
+        previous, kept = self._previous, self._kept
 
         def restore() -> None:
-            self._previous = previous
+            self._previous, self._kept = previous, kept
 
         return Checkpoint(restore)
 
@@ -1135,10 +1174,18 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
             sectors=len(self._sectors),
             calculate_variance=self.calculate_variance,
         )
-        runs = {
-            i: self._run(self._sectors[i], L, 1)
-            for i in round_robin(self.comm, len(self._sectors))
-        }
+        runs = {}
+        for i in round_robin(self.comm, len(self._sectors)):
+            start = self._kept.get(self._sectors[i])
+            runs[i] = self._run(
+                self._sectors[i], L, 1, None if start is None else start.name
+            )
+        if self.settings.reuse_ground_state:
+            self._kept = {}
+            for i, run in runs.items():
+                kept = tempfile.TemporaryDirectory(dir=self.settings.scratch_dir)
+                _copy_mps(run[4].name, kept.name, "KET")
+                self._kept[self._sectors[i]] = kept
         gathered = gather_tasks(self.comm, {i: run[0][0] for i, run in runs.items()})
         energies = {self._sectors[i]: e for i, e in gathered.items()}
         lowest = min(energies, key=energies.__getitem__)
@@ -2298,6 +2345,13 @@ def _n_c_mpo(
         for a in range(size):
             h1[impurity_solver._index[bl, a], impurity_solver._index[bl, a]] = 1.0
     return impurity_solver._mpo(driver, symm_type, 0.0, h1, np.zeros((2 * L,) * 4))
+
+
+def _copy_mps(source: str, target: str, tag: str) -> None:
+    # Copy the files of the matrix product state tag from source to target
+    for path in Path(source).iterdir():
+        if path.name == f"{tag}-mps_info.bin" or f".{tag}." in path.name:
+            shutil.copy(path, Path(target) / path.name)
 
 
 def _move_mps(source: str, target: str, tag: str) -> None:
