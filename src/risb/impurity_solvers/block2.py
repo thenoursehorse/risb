@@ -179,8 +179,8 @@ class Block2Settings:
         :meth:`Block2ImpuritySolver.charge_response`. Default is 20.
     response_tol : float, optional
         Convergence threshold of the linear solver of the charge response,
-        of the order of the tolerance of the ground state. Default is
-        ``1e-8``.
+        on the change of half the charge susceptibility between sweeps.
+        Default is ``1e-5``.
     stack_mem : int, optional
         Bytes of working memory of block2. Default is ``1 << 30`` (1 GiB),
         block2's default.
@@ -216,7 +216,7 @@ class Block2Settings:
     refine_sweeps: int = 20
     sub_sweeps: int = 4
     response_sweeps: int = 20
-    response_tol: float = 1e-8
+    response_tol: float = 1e-5
     stack_mem: int = 1 << 30
     n_threads: int | None = None
     scratch_dir: str | None = None

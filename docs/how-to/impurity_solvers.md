@@ -403,6 +403,15 @@ impurity_solver = Block2ImpuritySolver(
 )
 ```
 
+Each solve can instead start from the ground state of the previous solve, with
+the stages of `settings.warm_mix_schedule`:
+
+```python
+impurity_solver = Block2ImpuritySolver(
+    h_int, gf_struct, settings=Block2Settings(reuse_ground_state=True)
+)
+```
+
 ### Setting `h_imp` and solving
 
 As for `FockitImpuritySolver`,
