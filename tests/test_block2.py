@@ -317,7 +317,7 @@ def test_charge_predictor_gives_the_filling_of_a_truncated_solve() -> None:
         assert predicted == pytest.approx(solved, abs=1e-5)
 
 
-@pytest.mark.parametrize("settings", [Block2Settings(), Block2Settings(tol=1e-8)])
+@pytest.mark.parametrize("settings", [Block2Settings(), Block2Settings(tol=1e-6)])
 def test_looser_convergence_settings_keep_the_exact_density_matrices(
     settings: Block2Settings,
 ) -> None:

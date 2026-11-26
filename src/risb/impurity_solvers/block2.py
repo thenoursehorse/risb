@@ -162,7 +162,7 @@ class Block2Settings:
     tol : float, optional
         Change of the energy between sweeps at which DMRG of one state stops.
         The Davidson eigensolver of each sweep without noise converges to a
-        tenth of it. Default is ``1e-9``.
+        tenth of it. Default is ``1e-7``.
     roots_tol : float, optional
         As ``tol``, for state-averaged DMRG of several states, which converges
         slowly in its highest states. Default is ``1e-8``.
@@ -210,7 +210,7 @@ class Block2Settings:
     )
     noise_schedule: tuple[float, ...] = (1e-6, 1e-6, 0.0)
     mix_davidson_tol: float = 1e-12
-    tol: float = 1e-9
+    tol: float = 1e-7
     roots_tol: float = 1e-8
     max_sweeps: int = 40
     refine_sweeps: int = 20
