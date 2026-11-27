@@ -408,7 +408,7 @@ the stages of `settings.warm_mix_schedule`:
 
 ```python
 impurity_solver = Block2ImpuritySolver(
-    h_int, gf_struct, settings=Block2Settings(reuse_ground_state=True)
+    h_int, gf_struct, settings=Block2Settings(reuse_states=True)
 )
 ```
 
@@ -456,6 +456,10 @@ in the average. `spin_blocks` and `bath_size` are as for
 `Block2ImpuritySolver`. With `calculate_variance=True`,
 `impurity_solver.variance` is the largest energy variance of the states in
 the average.
+
+With `settings=Block2Settings(reuse_states=True)`, each solve starts from the
+lowest state of each sector of the previous solve, and finds at least as many
+states in each sector.
 
 If you want a purified thermal state instead, for higher temperatures
 

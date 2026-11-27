@@ -152,7 +152,7 @@ def test_solve_from_the_previous_ground_state_reaches_the_new_parity_sector() ->
         bond_dim=100,
         symmetries={"sz": 0},
         bath_size=bath_size,
-        settings=Block2Settings(reuse_ground_state=True),
+        settings=Block2Settings(reuse_states=True),
     )
     for delta in (0.0, 1.6):
         field = np.diag([-delta / 2, delta / 2])
@@ -543,10 +543,10 @@ def test_non_hermitian_impurity_is_rejected(h_int: OpSum) -> None:
 
 
 @pytest.mark.parametrize(
-    "reuse_ground_state", [False, True], ids=["random start", "previous state"]
+    "reuse_states", [False, True], ids=["random start", "previous state"]
 )
 def test_two_orbital_kanamori_lattice_has_the_exact_quasiparticle_weight(
-    reuse_ground_state: bool,
+    reuse_states: bool,
 ) -> None:
     gf_struct = [("up", 2), ("dn", 2)]
     h0_k = build_cubic_h0_k(gf_struct=gf_struct, nkx=10, spatial_dim=3)
@@ -558,9 +558,7 @@ def test_two_orbital_kanamori_lattice_has_the_exact_quasiparticle_weight(
             gf_struct,
             bond_dim=100,
             symmetries={"sz": 0},
-            settings=Block2Settings(
-                cutoff=1e-20, tol=1e-12, reuse_ground_state=reuse_ground_state
-            ),
+            settings=Block2Settings(cutoff=1e-20, tol=1e-12, reuse_states=reuse_states),
         ),
     ):
         band_integrator = BandKIntegrator(beta=40)
@@ -650,6 +648,43 @@ def test_lowest_states_of_every_sector_give_the_exact_thermal_state(
     assert solver.energy == pytest.approx(expected.overlap(expected.h_imp), abs=1e-8)
     assert solver.grand_potential == pytest.approx(expected.grand_potential, abs=1e-8)
     assert solver.entropy == pytest.approx(expected.entropy, abs=1e-8)
+    for Op in (N_op(["up", "dn"], 1), S2_op(["up", "dn"], 1)):
+        assert solver.overlap(Op) == pytest.approx(expected.overlap(Op), abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("symmetries", "method"),
+    [([], "lowest"), (["sz"], "lowest"), (["s"], "lowest"), (["s"], "lowest-scan")],
+)
+def test_solve_from_the_previous_lowest_states_gives_the_exact_thermal_state(
+    symmetries: list[str], method: str
+) -> None:
+    problem = ghost_problem(1, 1)
+    h_int, gf_struct, bath_size, Lambda_c, D, h0_loc = problem
+    expected = solved(
+        FockitThermalImpuritySolver(
+            h_int, gf_struct, 10, bath_size=bath_size, **EXACT_THERMAL
+        ),
+        problem,
+    )
+    solver = Block2ThermalImpuritySolver(
+        h_int,
+        gf_struct,
+        10,
+        bond_dim=50,
+        symmetries=symmetries,
+        method=method,
+        eta=40,
+        delta=2,
+        bath_size=bath_size,
+        settings=Block2Settings(cutoff=1e-20, tol=1e-12, reuse_states=True),
+    )
+    # A first solve at another chemical potential, with other fillings
+    solver.set_h_imp(Lambda_c, D, h0_loc, mu=-1.0)
+    solver.solve()
+    solved(solver, problem)
+    assert_same_rho(solver, expected)
+    assert solver.grand_potential == pytest.approx(expected.grand_potential, abs=1e-8)
     for Op in (N_op(["up", "dn"], 1), S2_op(["up", "dn"], 1)):
         assert solver.overlap(Op) == pytest.approx(expected.overlap(Op), abs=1e-8)
 

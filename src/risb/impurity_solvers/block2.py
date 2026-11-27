@@ -139,13 +139,16 @@ class Block2Settings:
         sweeps, noise)`` of each stage: random hoppings of ``strength`` times
         the largest one-body coupling, for ``sweeps`` sweeps at the full bond
         dimension with ``noise``. ``()`` turns them off.
-    reuse_ground_state : bool, optional
-        Whether each solve of :class:`Block2ImpuritySolver` starts from the
-        ground state of the previous solve in each sector, instead of from a
-        random state. Default is False.
+    reuse_states : bool, optional
+        Whether each solve starts from the states of the previous solve
+        instead of from random states. :class:`Block2ImpuritySolver` starts
+        from the ground state of each sector. ``"lowest"`` and
+        ``"lowest-scan"`` of :class:`Block2ThermalImpuritySolver` start from
+        the lowest state of each sector, and find at least as many states in
+        each sector as the previous solve. Default is False.
     warm_mix_schedule : tuple of tuple, optional
-        As ``mix_schedule``, for a solve that starts from the previous ground
-        state. Default is ``((0.1, 2, 1e-5), (0.01, 2, 1e-5),
+        As ``mix_schedule``, for a solve that starts from a state of the
+        previous solve. Default is ``((0.1, 2, 1e-5), (0.01, 2, 1e-5),
         (0.001, 2, 1e-5), (1e-4, 2, 1e-5))``.
     noise_schedule : tuple of float, optional
         Noise of each sweep of DMRG after the symmetry-mixing sweeps, and of
@@ -201,7 +204,7 @@ class Block2Settings:
         (0.001, 6, 1e-5),
         (1e-4, 6, 1e-5),
     )
-    reuse_ground_state: bool = False
+    reuse_states: bool = False
     warm_mix_schedule: tuple[tuple[float, int, float], ...] = (
         (0.1, 2, 1e-5),
         (0.01, 2, 1e-5),
@@ -891,7 +894,7 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
     symmetries in ``symmetries``. At a smaller bond dimension the order of
     nearly degenerate states can differ from that at the full one, and the
     state can end in the sector of a higher one. With
-    ``settings.reuse_ground_state``, a solve instead starts from the ground
+    ``settings.reuse_states``, a solve instead starts from the ground
     state of the previous solve, with the stages of
     ``settings.warm_mix_schedule``.
 
@@ -1028,7 +1031,7 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
         # its sector
         self._state: tuple[tempfile.TemporaryDirectory[str], _Sector] | None = None
         self._charge_response: str | None = None
-        # With settings.reuse_ground_state, a copy of the ground state of each
+        # With settings.reuse_states, a copy of the ground state of each
         # sector this rank solved last. Each solve makes a new dict, so a
         # checkpoint keeps the old states
         self._kept: dict[_Sector, tempfile.TemporaryDirectory[str]] = {}
@@ -1180,7 +1183,7 @@ class Block2ImpuritySolver(_Block2Base, ZeroTemperatureImpuritySolver):
             runs[i] = self._run(
                 self._sectors[i], L, 1, None if start is None else start.name
             )
-        if self.settings.reuse_ground_state:
+        if self.settings.reuse_states:
             self._kept = {}
             for i, run in runs.items():
                 kept = tempfile.TemporaryDirectory(dir=self.settings.scratch_dir)
@@ -1511,7 +1514,9 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
     settings : Block2Settings, optional
         Settings of block2, by default ``Block2Settings()``.
         The symmetry-mixing sweeps start each solve of ``"lowest"`` and
-        ``"lowest-scan"``.
+        ``"lowest-scan"``. With ``settings.reuse_states``, the lowest state
+        of each sector starts instead from that of the previous solve, with
+        the stages of ``settings.warm_mix_schedule``.
     calculate_variance : bool, optional
         Whether :meth:`solve` calculates the energy variance ``<H^2> -
         <H>^2`` of each state in the thermal average of ``"lowest"`` and
@@ -1607,6 +1612,11 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
         # weights: the purified state, without a sector, or the lowest states
         self._dirs: list[tempfile.TemporaryDirectory[str]] = []
         self._states: list[_ThermalState] = []
+        # With settings.reuse_states, the lowest state of each sector this
+        # rank solved last, and the number of states found in it. Each solve
+        # replaces them, so a checkpoint keeps the old ones
+        self._kept: dict[tuple[int, _Sector], tempfile.TemporaryDirectory[str]] = {}
+        self._counts: dict[tuple[int, _Sector], int] = {}
         self.set_h_int(h_int)
 
         #: float : Thermal average of the impurity Hamiltonian, set by
@@ -1680,6 +1690,16 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
                 grand_potential=self.grand_potential,
                 entropy=self.entropy,
             )
+
+    @override
+    def checkpoint(self) -> Checkpoint:
+        """Save the states the next solve starts from."""
+        kept, counts = self._kept, self._counts
+
+        def restore() -> None:
+            self._kept, self._counts = kept, counts
+
+        return Checkpoint(restore)
 
     @diagnostic_stage
     def overlap(self, Op: OpSum, force_real: bool = True) -> float | complex:
@@ -1871,7 +1891,8 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
         # until the lowest state at both ends is outside the window. Each
         # sector solves for its lowest state, and for twice as many states
         # until the highest is above the window or every state of the sector
-        # is found. The ranks split the sectors
+        # is found, or with settings.reuse_states at least as many as the
+        # previous solve found. The ranks split the sectors
         L = len(self._sites)
         window = self.eta / self.beta
         if self.method == "lowest":
@@ -1883,6 +1904,8 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
         tasks: list[tuple[int, _Sector]] = []
         runs: dict[int, _Run] = {}
         lowest: dict[int, float] = {}
+        next_kept: dict[tuple[int, _Sector], tempfile.TemporaryDirectory[str]] = {}
+        next_counts: dict[tuple[int, _Sector], int] = {}
         while numbers:
             self._emit("scan.extended", particle_numbers=numbers, energy_window=window)
             start = len(tasks)
@@ -1892,7 +1915,19 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
                 for sector in self._spin_sectors(min(n_elec, 2 * L - n_elec))
             ]
             new = range(start + self.comm.rank, len(tasks), self.comm.size)
-            runs |= {i: self._run(tasks[i][1], tasks[i][0], 1) for i in new}
+            for i in new:
+                previous = self._kept.get(tasks[i])
+                runs[i] = self._run(
+                    tasks[i][1],
+                    tasks[i][0],
+                    1,
+                    None if previous is None else previous.name,
+                )
+                if self.settings.reuse_states:
+                    next_kept[tasks[i]] = tempfile.TemporaryDirectory(
+                        dir=self.settings.scratch_dir
+                    )
+                    _copy_mps(runs[i][4].name, next_kept[tasks[i]].name, "KET")
             lowest |= gather_tasks(self.comm, {i: runs[i][0][0] for i in new})
             lowest_n: dict[int, float] = {}
             for i, e in lowest.items():
@@ -1919,7 +1954,9 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
             n_elec, sector = tasks[i]
             size = _sector_size(L, n_elec, sector)
             while max(runs[i][0]) - E0 <= window and len(runs[i][0]) < size:
-                nroots = min(2 * len(runs[i][0]), size)
+                nroots = min(
+                    max(2 * len(runs[i][0]), self._counts.get(tasks[i], 0)), size
+                )
                 self._emit(
                     "roots.increased",
                     particles=n_elec,
@@ -1930,12 +1967,15 @@ class Block2ThermalImpuritySolver(_Block2Base, ThermalImpuritySolver):
                 )
                 runs[i][4].cleanup()
                 runs[i] = self._run(sector, n_elec, nroots)
+            if self.settings.reuse_states:
+                next_counts[tasks[i]] = len(runs[i][0])
             logger.debug(
                 "Sector %d, %s: energies above the lowest %s",
                 n_elec,
                 sector,
                 np.round(np.array(runs[i][0]) - E0, 6),
             )
+        self._kept, self._counts = next_kept, next_counts
         energies = gather_tasks(self.comm, {i: run[0] for i, run in runs.items()})
 
         weights: dict[tuple[int, int], float] = {}
