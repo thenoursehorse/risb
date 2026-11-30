@@ -42,46 +42,44 @@ class KIntegralError:
 
 @dataclass
 class ExtrapolatedBandIntegrals:
-    """
-    Band integrals extrapolated in temperature to a target beta.
+    """Band integrals extrapolated in temperature to a target beta."""
 
-    Attributes
-    ----------
-    values : dict
-        The extrapolated integrals, with the keys of the integrand.
-    occupations : risb.types.BlockRealArray
-        The band occupations, combined with the same coefficients as the
-        integrals. They keep fractional occupations at degenerate levels,
-        which the extrapolated chemical potential alone does not give.
-    n_electrons : float
-        The extrapolated number of electrons per cell.
-    mu_reference, mu_correction : float
-        The extrapolated chemical potential is their sum, kept apart so that
-        a small correction is not rounded away.
-    converged : bool
-        Whether a colder sample confirmed the estimated accuracy.
-    error : float
-        Euclidean norm of the error estimate of the integrals and the
-        electron count together.
-    mu_error : float
-        Error estimate of the chemical potential. It does not set
-        `converged`.
-    errors : dict of KIntegralError
-        Norm and largest entry of the error estimate of each integral.
-    betas : tuple of float
-        The inverse temperatures that were sampled.
-
-    """
-
+    #: dict : The extrapolated integrals, with the keys of the integrand.
     values: dict[Hashable, NDArray[np.inexact]]
+
+    #: risb.types.BlockRealArray : The band occupations, combined with the
+    #: same coefficients as the integrals. They keep fractional occupations at
+    #: degenerate levels, which the extrapolated chemical potential alone does
+    #: not give.
     occupations: BlockRealArray
+
+    #: float : The extrapolated number of electrons per cell.
     n_electrons: float
+
+    #: float : The extrapolated chemical potential is the sum of
+    #: `mu_reference` and `mu_correction`, kept apart so that a small
+    #: correction is not rounded away.
     mu_reference: float
+
+    #: float : See `mu_reference`.
     mu_correction: float
+
+    #: bool : Whether a colder sample confirmed the estimated accuracy.
     converged: bool
+
+    #: float : Euclidean norm of the error estimate of the integrals and the
+    #: electron count together.
     error: float
+
+    #: float : Error estimate of the chemical potential. It does not set
+    #: `converged`.
     mu_error: float
+
+    #: dict of KIntegralError : Norm and largest entry of the error estimate
+    #: of each integral.
     errors: dict[Hashable, KIntegralError]
+
+    #: tuple of float : The inverse temperatures that were sampled.
     betas: tuple[float, ...]
 
     @property

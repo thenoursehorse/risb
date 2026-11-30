@@ -271,6 +271,9 @@ class BaseLatticeSolver(ABC):
                     raise ValueError(msg)
                 self._copies[i] = (originals[0], solver.rotations)
 
+        #: list of risb.types.BlockMatrix or None : Projectors onto the
+        #: subspace of each cluster, from `projectors`. Those that depend on k
+        #: are at the k-points of this rank.
         self.projectors = (
             None
             if projectors is None

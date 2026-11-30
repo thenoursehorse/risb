@@ -21,19 +21,13 @@ _CLOSE_LEVELS = 1e-4
 
 @dataclass(frozen=True)
 class Bands:
-    """
-    Eigenstates of a quadratic Hamiltonian at each k-point of a mesh.
+    """Eigenstates of a quadratic Hamiltonian at each k-point of a mesh."""
 
-    Attributes
-    ----------
-    eigenvalues : risb.types.BlockRealArray
-        Eigenvalues of each block, indexed as k, band.
-    eigenvectors : risb.types.BlockMatrix
-        Eigenvectors of each block, indexed as k, orbital, band.
-
-    """
-
+    #: risb.types.BlockRealArray : Eigenvalues of each block, indexed as k, band.
     eigenvalues: BlockRealArray
+
+    #: risb.types.BlockMatrix : Eigenvectors of each block, indexed as k,
+    #: orbital, band.
     eigenvectors: BlockMatrix
 
     def to_orbital_basis(self, band_values: BlockRealArray) -> BlockMatrix:
