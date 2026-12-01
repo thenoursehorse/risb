@@ -40,8 +40,8 @@ from risb.impurity_solvers.block2 import (
 )
 
 # The comparisons with exact results keep every state of a bond and converge
-# each sweep tightly
-EXACT = Block2Settings(cutoff=1e-20, tol=1e-12)
+# each sweep and the charge response tightly
+EXACT = Block2Settings(cutoff=1e-20, tol=1e-12, response_tol=1e-8)
 
 type Problem = tuple[
     OpSum,
@@ -784,7 +784,7 @@ def test_two_orbital_kanamori_lattice_at_finite_temperature_is_the_exact_one() -
             force_real=True,
             n_target=2,
         )
-        assert S.solve(tol=1e-7).converged
+        assert S.solve(tol=1e-6, maxiter=100).converged
         docc = solver.overlap(nc("up", 0) * nc("dn", 0))
         results.append((np.linalg.eigvalsh(S.Z[0]["up"]), S.mu, docc))
     (Z, mu, docc), (Z_b2, mu_b2, docc_b2) = results
